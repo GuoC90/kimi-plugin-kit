@@ -116,5 +116,153 @@ class ManifestContractTests(unittest.TestCase):
             shutil.rmtree(str(REPO / "build" / "test-managed-tmp"), ignore_errors=True)
 
 
+class ManifestV030RulesTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.tmp = Path(self._td.name)
+        self.base = json.loads((REPO / "kimi.plugin.json").read_text(encoding="utf-8"))
+
+    def make_plugin(self, name="plug"):
+        root = self.tmp / name
+        (root / "commands").mkdir(parents=True, exist_ok=True)
+        (root / "skills" / "foo").mkdir(parents=True, exist_ok=True)
+        (root / "skills" / "foo" / "SKILL.md").write_text("---\nname: foo\ndescription: f\n---\n# foo\n", encoding="utf-8")
+        (root / "skills" / "bar-dir").mkdir(parents=True, exist_ok=True)
+        (root / "skills" / "bar-dir" / "SKILL.md").write_text("---\nname: bar-custom\ndescription: b\n---\n# b\n", encoding="utf-8")
+        obj = dict(self.base, skills="./skills/")
+        mpath = root / "kimi.plugin.json"
+        mpath.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+        return root, obj
+
+    def check(self, obj, root):
+        return ui_contract.check_manifest(json.dumps(obj, ensure_ascii=False), plugin_root=root)
+
+    def test_skills_agents_dir_type_and_commands_file_type(self):
+        root, obj = self.make_plugin()
+        (root / "manifest-copy.json").write_text("{}\n", encoding="utf-8")
+        for field, val in (("skills", "./skills/foo/SKILL.md"), ("agents", "./skills/foo/SKILL.md"), ("commands", "./manifest-copy.json")):
+            bad = dict(obj, **{field: val})
+            self.assertIn("KPK-MANIFEST-PATH", rule_ids(self.check(bad, root)), "%s 非目录/非 md 文件应被拦" % field)
+
+        ok_md = dict(obj, commands="./README.md")
+        (root / "README.md").write_text("# hi\n", encoding="utf-8")
+        self.assertNotIn("KPK-MANIFEST-PATH", rule_ids(self.check(ok_md, root)))
+
+    def test_undeclared_skills_dir_not_auto_scanned(self):
+        root, obj = self.make_plugin()
+        undeclared = dict(obj)
+        del undeclared["skills"]
+        self.assertIn("KPK-MANIFEST-SKILLS", rule_ids(self.check(undeclared, root)))
+
+        declared = dict(obj, skills="./skills/")
+        self.assertNotIn("KPK-MANIFEST-SKILLS", rule_ids(self.check(declared, root)))
+
+        empty_root = self.tmp / "empty-plug"
+        (empty_root / "skills").mkdir(parents=True)
+        undeclared_empty = dict(obj)
+        del undeclared_empty["skills"]
+        self.assertNotIn("KPK-MANIFEST-SKILLS", rule_ids(self.check(undeclared_empty, empty_root)))
+
+    def test_session_start_validation(self):
+        root, obj = self.make_plugin()
+        for good_skill in ("foo", "bar-custom"):
+            good = dict(obj, sessionStart={"skill": good_skill})
+            self.assertNotIn("KPK-MANIFEST-SESSIONSTART", rule_ids(self.check(good, root)), good_skill)
+
+        for bad_ss in (
+            {"skill": "myplug:foo"},
+            {"skill": "missing-skill"},
+            {"skill": ""},
+            {},
+            "foo",
+        ):
+            bad = dict(obj, sessionStart=bad_ss)
+            self.assertIn("KPK-MANIFEST-SESSIONSTART", rule_ids(self.check(bad, root)), repr(bad_ss))
+
+        no_fs = dict(obj, sessionStart={"skill": "foo"})
+        self.assertNotIn("KPK-MANIFEST-SESSIONSTART", rule_ids(ui_contract.check_manifest(json.dumps(no_fs), plugin_root=None)))
+
+    def test_root_skill_fallback_and_shadowed_manifest_rejected(self):
+        root, obj = self.make_plugin()
+        manual_fb = dict(obj, rootSkillFallback=True)
+        self.assertIn("KPK-MANIFEST-FIELD", rule_ids(self.check(manual_fb, root)))
+
+        (root / ".kimi-plugin").mkdir()
+        (root / ".kimi-plugin" / "plugin.json").write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+        self.assertIn("KPK-MANIFEST-FIELD", rule_ids(self.check(obj, root)))
+
+        # 只有 .kimi-plugin/plugin.json 时，check.py 应把插件根识别为其上一级目录而非 .kimi-plugin 目录
+        (root / "kimi.plugin.json").unlink()
+        r = run_py(REPO / "scripts" / "check.py", [str(root / ".kimi-plugin" / "plugin.json")])
+        self.assertEqual(r.returncode, 0, "单 .kimi-plugin/plugin.json 应按正确插件根检查: %s %s" % (r.stdout, r.stderr))
+
+    def test_symlink_outside_root_rejected(self):
+        root, obj = self.make_plugin()
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        link = root / "escape-link"
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest("symlink 不可用: %s" % exc)
+        self.assertIn("KPK-MANIFEST-SYMLINK", rule_ids(self.check(obj, root)))
+
+        link.unlink()
+        inside = root / "inside-link"
+        inside.symlink_to(root / "skills", target_is_directory=True)
+        self.assertNotIn("KPK-MANIFEST-SYMLINK", rule_ids(self.check(obj, root)))
+
+    def test_transport_non_string_rejected(self):
+        root, obj = self.make_plugin()
+        for bad_t in (123, True, None, ["stdio"]):
+            bad = dict(obj, mcpServers={"x": {"transport": bad_t, "command": "node"}})
+            self.assertIn("KPK-MANIFEST-MCP", rule_ids(self.check(bad, root)), "transport=%r 必须被拦" % bad_t)
+
+    def test_session_start_nested_case_and_root_fallback(self):
+        root, obj = self.make_plugin()
+        (root / "skills" / "parent" / "child").mkdir(parents=True)
+        (root / "skills" / "parent" / "SKILL.md").write_text(
+            "---\nname: parent\nmetadata:\n  has-sub-skill: true\n---\n# p\n", encoding="utf-8"
+        )
+        (root / "skills" / "parent" / "child" / "SKILL.md").write_text("---\nname: child\n---\n# c\n", encoding="utf-8")
+        (root / "skills" / "no-fm").mkdir()
+        (root / "skills" / "no-fm" / "SKILL.md").write_text("# no frontmatter\n", encoding="utf-8")
+
+        for good_s in ("parent.child", "child", "FOO", "no-fm"):
+            good = dict(obj, sessionStart={"skill": good_s})
+            self.assertNotIn("KPK-MANIFEST-SESSIONSTART", rule_ids(self.check(good, root)), good_s)
+
+        root_only = self.tmp / "root-only-plug"
+        root_only.mkdir()
+        (root_only / "SKILL.md").write_text("---\nname: root-skill\ndescription: r\n---\n", encoding="utf-8")
+        root_obj = dict(obj, sessionStart={"skill": "root-skill"})
+        del root_obj["skills"]
+        self.assertNotIn("KPK-MANIFEST-SESSIONSTART", rule_ids(self.check(root_obj, root_only)))
+
+    def test_mcp_transport_url_and_node_runtime_rules(self):
+        root, obj = self.make_plugin()
+        for bad_mcp in (
+            {"x": {"transport": "websocket", "url": "http://127.0.0.1:1"}},
+            {"x": {}},
+            {"x": {"transport": "stdio"}},
+            {"x": {"transport": "http", "url": "not-a-url"}},
+            {"x": {"transport": "sse"}},
+        ):
+            self.assertIn("KPK-MANIFEST-MCP", rule_ids(self.check(dict(obj, mcpServers=bad_mcp), root)), repr(bad_mcp))
+
+        for good_mcp in (
+            {"x": {"url": "http://127.0.0.1:8080/mcp", "auth": "oauth"}},
+            {"x": {"transport": "sse", "url": "https://example.com/sse"}},
+            {"x": {"command": "node", "args": ["./server.mjs"]}},
+            {"x": {"transport": "stdio", "command": "./host/mcp-server.sh", "cwd": "./"}},
+        ):
+            (root / "host").mkdir(exist_ok=True)
+            srv = root / "host" / "mcp-server.sh"
+            srv.write_text("#!/bin/sh\n", encoding="utf-8")
+            self.assertNotIn("KPK-MANIFEST-MCP", rule_ids(self.check(dict(obj, mcpServers=good_mcp), root)), repr(good_mcp))
+
+
 if __name__ == "__main__":
     unittest.main()

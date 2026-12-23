@@ -14,12 +14,25 @@ def is_excluded_file(fname):
     return fname in SKIP_FILES or fname.endswith(".pyc") or fname.endswith(".log") or fname == ".env"
 
 
+def find_manifest_path(source_root):
+    root_mf = source_root / "kimi.plugin.json"
+    if root_mf.is_file():
+        return root_mf
+    alt_mf = source_root / ".kimi-plugin" / "plugin.json"
+    if alt_mf.is_file():
+        return alt_mf
+    return root_mf
+
+
 def collect_expected(source_root):
     out = {}
     for name in MANAGED_FILES:
         p = source_root / name
         if p.is_file():
             out[name] = p.read_bytes()
+    alt_mf = source_root / ".kimi-plugin" / "plugin.json"
+    if alt_mf.is_file():
+        out[".kimi-plugin/plugin.json"] = alt_mf.read_bytes()
     for dname in MANAGED_DIRS:
         d = source_root / dname
         if not d.is_dir():
@@ -82,11 +95,11 @@ def check_official_registration(source_root, kimi_home=None):
     kh = resolve_kimi_home(kimi_home)
     findings = []
 
-    mf_path = source_root / "kimi.plugin.json"
+    mf_path = find_manifest_path(source_root)
     try:
         manifest = json.loads(mf_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        return [_f("KPK-REGISTERED-ENTRY", "无法读取源 kimi.plugin.json: %s" % exc, "确保源插件根存在合法 kimi.plugin.json。")]
+        return [_f("KPK-REGISTERED-ENTRY", "无法读取源插件清单 %s: %s" % (mf_path, exc), "确保源插件根存在合法 kimi.plugin.json（或 .kimi-plugin/plugin.json）。")]
 
     pid = manifest.get("name")
     cmd_decl = manifest.get("commands")

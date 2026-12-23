@@ -8,6 +8,7 @@
   ],
   "license": "MIT",
   "skills": "./skills/",
+  "skillInstructions": "使用本插件任何 Skill 时，所有插件建设均须注册为官方插件并遵循宿主工程规范。",
   "commands": "./commands/",
   "hooks": [
     {

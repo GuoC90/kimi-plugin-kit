@@ -36,9 +36,9 @@ def collect_actual(managed_dir):
 
 def validate_source(source_root):
     errors = []
-    manifest_path = source_root / "kimi.plugin.json"
+    manifest_path = registration_check.find_manifest_path(source_root)
     if not manifest_path.is_file():
-        return ["源目录缺少 kimi.plugin.json"], {}
+        return ["源目录缺少 kimi.plugin.json（或 .kimi-plugin/plugin.json）"], {}
     text = manifest_path.read_text(encoding="utf-8")
     mfind = ui_contract.check_manifest(text, plugin_root=source_root, check_dir_name=False)
     for f in mfind:

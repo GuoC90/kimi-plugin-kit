@@ -23,9 +23,11 @@ def check_one(path_str, require_registered=False, kimi_home=None):
         return None
     text = p.read_bytes().decode("utf-8", errors="strict")
     if is_manifest_path(p):
-        findings = ui_contract.check_manifest(text, plugin_root=p.resolve().parent, check_dir_name=False)
+        resolved = p.resolve()
+        plugin_root = resolved.parent.parent if (resolved.name == "plugin.json" and resolved.parent.name == ".kimi-plugin") else resolved.parent
+        findings = ui_contract.check_manifest(text, plugin_root=plugin_root, check_dir_name=False)
         if require_registered:
-            findings = findings + registration_check.check_official_registration(p.resolve().parent, kimi_home)
+            findings = findings + registration_check.check_official_registration(plugin_root, kimi_home)
         return findings
     findings = ui_contract.check_text(text, path=str(p))
     if p.suffix.lower() == ".js":

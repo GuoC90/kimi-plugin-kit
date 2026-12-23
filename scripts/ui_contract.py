@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from urllib.parse import urlparse
 
 KINDS = ("left-entry", "right-entry", "session-info-entry", "side-widget", "full-page")
 
@@ -887,6 +888,94 @@ def _path_inside_root(rel_path, plugin_root):
     return True, target
 
 
+def _skill_md_name(md_path, default_name, plugin_id):
+    try:
+        head = md_path.read_bytes()[:8192].decode("utf-8", errors="ignore")
+    except OSError:
+        head = ""
+    name = default_name
+    if head.startswith("---"):
+        end = head.find("\n---", 3)
+        fm = head[3:end if end != -1 else 3000]
+        m = re.search(r"^name\s*:\s*([^\n#]+?)\s*$", fm, re.M)
+        if m:
+            val = m.group(1).strip().strip("\"'").strip()
+            if val:
+                name = val
+    prefix = (plugin_id + ":").lower()
+    if plugin_id and name.lower().startswith(prefix):
+        name = name[len(prefix):]
+    return name.lower()
+
+
+def _collect_plugin_skill_names(plugin_root, data):
+    plugin_id = str(data.get("name") or "")
+    found = set()
+
+    def record(md, default_name, parent_name):
+        if not md.is_file():
+            return parent_name
+        base = _skill_md_name(md, default_name, plugin_id)
+        if parent_name and base != parent_name and not base.startswith(parent_name + "."):
+            full = parent_name + "." + base
+        else:
+            full = base
+        found.add(base)
+        found.add(full)
+        return full
+
+    def walk_dir(cur, parent_name, depth, is_root=False):
+        has_md = (cur / "SKILL.md").is_file()
+        next_parent = record(cur / "SKILL.md", cur.name, parent_name) if has_md else parent_name
+        if is_root:
+            try:
+                for f in sorted(cur.glob("*.md")):
+                    if f.name != "SKILL.md" and f.is_file():
+                        record(f, f.stem, parent_name)
+            except OSError:
+                pass
+        if depth >= 6:
+            return
+        try:
+            entries = sorted(os.listdir(str(cur)))
+        except OSError:
+            return
+        for name in entries:
+            if name.startswith(".") or name == "node_modules":
+                continue
+            sub = cur / name
+            if sub.is_dir():
+                walk_dir(sub, next_parent, depth + 1, is_root=False)
+
+    skills_val = data.get("skills")
+    if skills_val is None:
+        record(plugin_root / "SKILL.md", plugin_root.name, "")
+        return found
+    if isinstance(skills_val, str):
+        roots = [skills_val]
+    elif isinstance(skills_val, list):
+        roots = [x for x in skills_val if isinstance(x, str)]
+    else:
+        roots = []
+
+    for item in roots:
+        ok, target = _path_inside_root(item, plugin_root)
+        if not ok or target is None or not target.is_dir():
+            continue
+        walk_dir(target, "", 0, is_root=True)
+    return found
+
+
+def _is_http_url(val):
+    if not isinstance(val, str) or not val.strip():
+        return False
+    try:
+        u = urlparse(val.strip())
+    except ValueError:
+        return False
+    return u.scheme in ("http", "https") and bool(u.netloc)
+
+
 def check_manifest(text, plugin_root=None, check_dir_name=False):
     """kimi.plugin.json 静态契约检查，返回 [{rule_id, message, fix}]。"""
     out = []
@@ -943,9 +1032,69 @@ def check_manifest(text, plugin_root=None, check_dir_name=False):
             if not ok:
                 out.append(_mfindings("KPK-MANIFEST-PATH", "%s 路径 %r 不是 ./ 开头或越出了插件根目录" % (field, item),
                                       "所有插件内部路径以 ./ 开头，且解析符号链接后仍位于插件根内。"))
-            elif plugin_root is not None and target is not None and not target.exists():
-                out.append(_mfindings("KPK-MANIFEST-PATH", "%s 声明的路径 %s 不存在" % (field, item),
-                                      "创建该目录/文件，或修正清单中的相对路径。"))
+            elif plugin_root is not None and target is not None:
+                if not target.exists():
+                    out.append(_mfindings("KPK-MANIFEST-PATH", "%s 声明的路径 %s 不存在" % (field, item),
+                                          "创建该目录/文件，或修正清单中的相对路径。"))
+                elif field in ("skills", "agents") and not target.is_dir():
+                    out.append(_mfindings("KPK-MANIFEST-PATH", "%s 声明的路径 %s 不是目录（官方对非目录只报 warn 并忽略）" % (field, item),
+                                          "把 %s 指向技能/代理所在的目录（如 ./skills/）。" % field))
+                elif field == "commands" and not target.is_dir() and not target.name.endswith(".md"):
+                    out.append(_mfindings("KPK-MANIFEST-PATH", "commands 声明的文件 %s 不是目录或 .md 文件（官方只报 warn 并忽略）" % item,
+                                          "指向命令目录或具体 .md 文件。"))
+
+    if plugin_root is not None:
+        pr_path = Path(plugin_root)
+        if "skills" not in data:
+            sd = pr_path / "skills"
+            if sd.is_dir() and any(sd.iterdir()):
+                out.append(_mfindings("KPK-MANIFEST-SKILLS",
+                                      "插件根存在非空 skills/ 目录但未声明 skills 字段（官方不会自动扫描 skills/，仅回退根 SKILL.md）",
+                                      '在 kimi.plugin.json 中显式添加 "skills": "./skills/"。'))
+        if (pr_path / "kimi.plugin.json").is_file() and (pr_path / ".kimi-plugin" / "plugin.json").is_file():
+            out.append(_mfindings("KPK-MANIFEST-FIELD",
+                                  "同时存在根 kimi.plugin.json 与 .kimi-plugin/plugin.json，后者会被官方遮蔽（shadowedManifestPath）",
+                                  "只保留根 kimi.plugin.json，移除 .kimi-plugin/plugin.json 避免改错文件。"))
+        pr_real = pr_path.resolve()
+        if pr_real.is_dir():
+            for dirpath, dirnames, filenames in os.walk(str(pr_real), followlinks=False):
+                dirnames[:] = [d for d in dirnames if d != ".git"]
+                for entry in list(dirnames) + filenames:
+                    fp = Path(dirpath) / entry
+                    if not fp.is_symlink():
+                        continue
+                    real = Path(os.path.realpath(str(fp)))
+                    try:
+                        real.relative_to(pr_real)
+                    except ValueError:
+                        out.append(_mfindings("KPK-MANIFEST-SYMLINK",
+                                              "包内符号链接 %s 指向插件根之外（官方子目录安装会拒绝，相关路径解析也会越界）" % str(fp.relative_to(pr_real)),
+                                              "删除越界符号链接，把真实文件放进插件包目录内。"))
+
+    if "rootSkillFallback" in data:
+        out.append(_mfindings("KPK-MANIFEST-FIELD",
+                              "rootSkillFallback 是官方根据根 SKILL.md 自动派生的字段，手写会被覆盖忽略",
+                              "删除 rootSkillFallback；如需根级单技能回退，省略 skills 并在根放 SKILL.md。"))
+
+    if "sessionStart" in data:
+        ss = data.get("sessionStart")
+        if not isinstance(ss, dict) or not isinstance(ss.get("skill"), str) or not ss.get("skill", "").strip():
+            out.append(_mfindings("KPK-MANIFEST-SESSIONSTART",
+                                  "sessionStart 须为包含非空 skill 字符串的对象",
+                                  '改为 {"sessionStart": {"skill": "<技能裸名>"}}。'))
+        else:
+            sname = ss["skill"].strip()
+            if ":" in sname:
+                out.append(_mfindings("KPK-MANIFEST-SESSIONSTART",
+                                      "sessionStart.skill %r 含 ':' 前缀，官方按裸技能名查找会静默失败（仅记 warn 日志）" % sname,
+                                      "去掉 <插件id>: 前缀，只写技能裸名。"))
+            elif plugin_root is not None:
+                known = _collect_plugin_skill_names(Path(plugin_root), data)
+                low = sname.lower()
+                if low not in known and not any(n.endswith("." + low) for n in known):
+                    out.append(_mfindings("KPK-MANIFEST-SESSIONSTART",
+                                          "sessionStart.skill %r 在本插件 skills 目录中未找到对应技能（官方仅记 warn 日志，不会注入）" % sname,
+                                          "改为插件 skills 目录内真实存在的技能裸名（frontmatter name 或目录名）。"))
 
     spp = data.get("systemPromptPath")
     if spp is not None:
@@ -975,17 +1124,37 @@ def check_manifest(text, plugin_root=None, check_dir_name=False):
                 if not isinstance(cfg, dict):
                     out.append(_mfindings("KPK-MANIFEST-MCP", "mcpServers.%s 配置必须是对象" % sname, "修正该 MCP server 配置。"))
                     continue
+                transport = cfg.get("transport")
                 cmd = cfg.get("command")
-                if cmd is not None:
-                    if isinstance(cmd, str) and cmd.startswith("./"):
-                        cmd_ok, _ = _path_inside_root(cmd, plugin_root) if plugin_root is not None else (_is_safe_rel_dot_path(cmd), None)
-                    elif isinstance(cmd, str):
-                        cmd_ok = bool(re.fullmatch(r"[A-Za-z0-9_.-]+", cmd)) and cmd not in (".", "..")
+                url = cfg.get("url")
+                if "transport" in cfg:
+                    eff_transport = transport if isinstance(transport, str) and transport in ("stdio", "http", "sse") else "__invalid__"
+                else:
+                    eff_transport = "stdio" if isinstance(cmd, str) else ("http" if isinstance(url, str) else None)
+                if eff_transport == "stdio":
+                    if not isinstance(cmd, str) or not cmd.strip():
+                        out.append(_mfindings("KPK-MANIFEST-MCP", "mcpServers.%s stdio 服务缺少非空 command（官方解析失败仅 warn 并跳过）" % sname,
+                                              "补充 command（PATH 命令名或插件根内 ./ 脚本）。"))
                     else:
-                        cmd_ok = False
-                    if not cmd_ok:
-                        out.append(_mfindings("KPK-MANIFEST-MCP", "mcpServers.%s.command %r 不合法（须为 PATH 纯命令名或插件根内 ./ 路径，禁止裸路径如 bin/x 或绝对路径）" % (sname, cmd),
-                                              "使用 PATH 命令名（如 node/python3/sh）或插件根内 ./ 脚本路径。"))
+                        if cmd.startswith("./"):
+                            cmd_ok, _ = _path_inside_root(cmd, plugin_root) if plugin_root is not None else (_is_safe_rel_dot_path(cmd), None)
+                        else:
+                            cmd_ok = bool(re.fullmatch(r"[A-Za-z0-9_.-]+", cmd)) and cmd not in (".", "..")
+                        if not cmd_ok:
+                            out.append(_mfindings("KPK-MANIFEST-MCP", "mcpServers.%s.command %r 不合法（须为 PATH 纯命令名或插件根内 ./ 路径，禁止裸路径如 bin/x 或绝对路径）" % (sname, cmd),
+                                                  "使用 PATH 命令名（如 node/python3/sh）或插件根内 ./ 脚本路径。"))
+                elif eff_transport in ("http", "sse"):
+                    if not _is_http_url(url):
+                        out.append(_mfindings("KPK-MANIFEST-MCP", "mcpServers.%s %s 服务 url %r 非法（须为 http:// 或 https:// 合法 URL）" % (sname, eff_transport, url),
+                                              "填写合法的 http(s):// 服务地址（可带本机 127.0.0.1 端口）。"))
+                elif eff_transport == "__invalid__":
+                    out.append(_mfindings("KPK-MANIFEST-MCP",
+                                          "mcpServers.%s transport %r 非法（必须是字符串 stdio/http/sse，且不要写 null）" % (sname, transport),
+                                          "修正 transport 为 stdio/http/sse 或删除该字段交给官方推断。"))
+                else:
+                    out.append(_mfindings("KPK-MANIFEST-MCP",
+                                          "mcpServers.%s 既无有效 command 也无有效 url（stdio 需非空 command，http/sse 需 http(s) url）" % sname,
+                                          "提供合法 command 或 url，确保 transport 为 stdio/http/sse。"))
                 cwd = cfg.get("cwd")
                 if cwd is not None:
                     cwd_ok = _is_safe_rel_dot_path(cwd)

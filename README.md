@@ -2,7 +2,9 @@
 
 `kimi-plugin-kit` 是一个 **Kimi Code 官方原生插件**（前身是 `kimi-plugin-ui` v0.1.0），把「插件 UI 官方对齐」扩展为完整的插件工程规范与双闸门质量工具，并提供插件自带的 Skill、官方斜杠命令和随官方开关启停的 Hook。
 
-当前权威版本：`kimi.plugin.json` 的 `version`（`0.2.2`）。唯一设计文档见 [`docs/DESIGN.md`](docs/DESIGN.md)，视觉与机制速查见 [`references/visual-spec.md`](references/visual-spec.md)。
+当前权威版本：`kimi.plugin.json` 的 `version`（`0.3.0`）。唯一设计文档见 [`docs/DESIGN.md`](docs/DESIGN.md)，视觉与机制速查见 [`references/visual-spec.md`](references/visual-spec.md)。
+
+`0.3.0` 已对齐官方客户端 `1.8.0`：补入 `sessionStart`（会话启动注入技能）、`skillInstructions`（技能附带指令）、单 MCP 服务独立开关（`capabilities.mcpServers`）、MCP `transport` 推断与 OAuth、仓库子目录安装源（`#ref:子目录` 等）与 Marketplace 精确字段规范；并在检查器中新增对漏声明 `skills`、`sessionStart` 技能不存在、越界符号链接、`skills`/`agents` 非目录、`rootSkillFallback` 误写、双 manifest 遮蔽与 MCP transport/url 错误的检查（覆盖官方只报 warn 或直接静默跳过的坑）。同时明确 Hook 硬拦截必须用 `exit 2` 或 `exit 0` JSON `permissionDecision:"deny"`（`exit 1` 会被官方当执行错误放行）。
 
 ## 它能规范什么
 

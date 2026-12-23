@@ -137,5 +137,36 @@ class OfficialRegistrationGateTests(unittest.TestCase):
         )
 
 
+class AltManifestRegistrationTests(unittest.TestCase):
+    def test_alt_kimi_plugin_dir_manifest_passes_require_registered(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            kh = tmp / "kimi-home"
+            src = tmp / "alt-src"
+            managed = kh / "plugins" / "managed" / "alt-plugin"
+            (src / ".kimi-plugin").mkdir(parents=True)
+            (src / "commands").mkdir()
+            (src / "commands" / "hello.md").write_text("# hello\n", encoding="utf-8")
+            manifest = {
+                "name": "alt-plugin", "version": "1.0.0", "description": "alt", "license": "MIT",
+                "commands": "./commands/",
+                "interface": {"displayName": "Alt", "shortDescription": "alt"},
+            }
+            (src / ".kimi-plugin" / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (src / "VERSION").write_text("1.0.0\n", encoding="utf-8")
+            shutil.copytree(str(src), str(managed))
+            (kh / "plugins").mkdir(parents=True, exist_ok=True)
+            (kh / "plugins" / "installed.json").write_text(json.dumps({
+                "version": 1,
+                "plugins": [{"id": "alt-plugin", "root": str(managed), "enabled": True, "source": "local-path", "origin": "custom"}],
+            }), encoding="utf-8")
+
+            r = run_py(CHECK_SCRIPT, [
+                str(src / ".kimi-plugin" / "plugin.json"),
+                "--require-registered", "--kimi-home", str(kh),
+            ])
+            self.assertEqual(r.returncode, 0, "仅 .kimi-plugin/plugin.json 的已官方注册插件应通过门禁: %s %s" % (r.stdout, r.stderr))
+
+
 if __name__ == "__main__":
     unittest.main()

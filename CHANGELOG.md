@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 - 2026-12-23
+
+- 对齐客户端 `1.8.0` 插件子系统（基于 `app.asar` 源码逐段核实并在 1.8.0 运行进程实测）：确认五类 UI 依赖的官方 CSS 变量与 DOM 锚点、`name` 正则、Hook 20 事件与四字段约束均无回归。
+- 检查器新增与扩展规则（全部按 TDD 补测试）：
+  - `KPK-MANIFEST-SKILLS`：有非空 `./skills/` 目录却漏声明 `skills`（官方不会自动扫描 `./skills/`，只回退根 `SKILL.md`）。
+  - `KPK-MANIFEST-SESSIONSTART`：校验新字段 `sessionStart` 结构、`skill` 必须是不含 `:` 的裸技能名且能在插件 `skills` 目录中找到（官方找不到只记 warn 日志）。
+  - `KPK-MANIFEST-SYMLINK`：拦截包内指向插件根之外的符号链接。
+  - `KPK-MANIFEST-PATH` 扩展：`skills`/`agents` 目标必须为目录，`commands` 必须为目录或 `.md` 文件。
+  - `KPK-MANIFEST-FIELD` 扩展：禁止手写派生字段 `rootSkillFallback`；禁止根 `kimi.plugin.json` 与 `.kimi-plugin/plugin.json` 双份并存导致遮蔽。
+  - `KPK-MANIFEST-MCP` 扩展：支持并校验 `stdio`/`http`/`sse` 与 `transport` 自动推断、stdio 非空 `command`、http/sse 合法 `http(s)://` `url`。
+- 修复 `check.py` 检查 `.kimi-plugin/plugin.json` 时把 `.kimi-plugin` 误当插件根目录的问题（现以 `.kimi-plugin` 的上一级为插件根，同时支持 `--require-registered` 正确传根）。
+- 规范文档（`SKILL.md`、`references/visual-spec.md` §7、`README.md`）补全：Hook 拦截退出码红线（仅 `exit 2` 或 `exit 0` JSON `permissionDecision:"deny"` 拦截，`exit 1`/超时 fail-open）、`skillInstructions`、根技能回退、单 MCP 子开关 `capabilities.mcpServers.*.enabled`、MCP `node` 内置运行时与 OAuth 清理、`skillOverrides` 目录 basename key、仓库子目录安装源（`#ref:子目录`/GitHub tree）与 Marketplace 字段精确值。骨架模板 `templates/plugin-package/kimi.plugin.json` 增加 `skillInstructions` 示例。
+
 ## 0.2.2 - 2026-12-23
 
 - 清理评审小尾巴：`references/visual-spec.md` 旧名称与旧 `sync-skill.py` 维护文字改为 `kimi.plugin.json.version` 与 `install-plugin.py` 官方重装流程；`templates/plugin-package/host/plugin-state.mjs` 响应去掉多余 `plugin` 字段，严格只返回 `{enabled}`（补真实 HTTP 子进程测试验证）。

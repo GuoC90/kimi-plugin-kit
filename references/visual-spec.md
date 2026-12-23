@@ -168,3 +168,58 @@
 - 官方开关天然管控：`mcpServers`、`skills`、`commands`（形如 `/<插件id>:<命令>`）、`agents`、`systemPrompt`，以及 **manifest `hooks`**（`enabledHooks()` 仅返回 `enabled == true` 且 `state === "ok"` 的插件 Hook，Hook 进程 `cwd` 为插件根并注入 `KIMI_PLUGIN_ROOT`、`KIMI_CODE_HOME`；插件重载时 `ExternalHooksRunnerService` 自动 `reloadSafe`）。
 - 官方开关**不直接控制**写死在 `desktop-dist/index.html` 的 `<script src="...">` DOM 注入；所以 loader 必须实现本文件第 3 节所述 + `KPK-LIFECYCLE` 要求的启停生命周期（`isPluginEnabled` 查本地只读状态接口、`teardown` 移除 DOM 与 `clearInterval`、复位 `mounted = false` 支持重挂、`setInterval` 与 `visibilitychange`/`focus` 触发），并提供官方 `commands` 斜杠命令兜底入口。
 - DOM 注入 loader 的幂等标记改为两级：`window.__<ns>Boot`（防脚本重复执行）与 `window.__<ns>Mounted` / `mounted`（当前挂载态，可在 `teardown` 后复位再挂）。
+
+## 7. 客户端 1.8.0 插件机制速查（v0.3.0，2026-12-23 源码复核）
+
+以下结论来自 `kimi-code-app 1.8.0` 包内 `app.asar` 主进程源码与当前 1.8.0 运行进程实测。本文件 §1–§3 的 19 个核心 CSS 变量与五类 DOM 锚点在 1.8.0 中全部保留。
+
+### 7.1 Manifest 新字段与路径约束对照表
+
+| 项 | 官方 1.8.0 行为 | 本检查器规则 |
+|---|---|---|
+| 清单文件 | 根 `kimi.plugin.json` 优先；`.kimi-plugin/plugin.json` 次之；两者同存时后者被遮蔽（`shadowedManifestPath`） | 同时存在报 `KPK-MANIFEST-FIELD`；`check.py` 支持直接检查 `.kimi-plugin/plugin.json`（自动以插件根解析路径） |
+| `skills` | 只认 `./` 根内**目录**（非目录 warn 并跳过）；未声明时只回退根 `SKILL.md`（派生 `root-skill-only`），**不自动扫描 `./skills/`** | 非目录报 `KPK-MANIFEST-PATH`；有非空 `skills/` 未声明报 `KPK-MANIFEST-SKILLS` |
+| `rootSkillFallback` | 官方内部派生字段（`skills` 未声明且根有 `SKILL.md` 时为 true），手写会被覆盖 | 手写报 `KPK-MANIFEST-FIELD` |
+| `agents` | 只认 `./` 根内**目录**；未声明时若存在 `./agents/` 自动采用 | 非目录报 `KPK-MANIFEST-PATH` |
+| `commands` | `./` 目录（递归 `.md`，子目录命令名为 `a/b`）或单个 `.md` 文件；`$ARGUMENTS` 占位（无占位有参数自动追加 `ARGUMENTS: ...`）；frontmatter `name`/`description` | 非目录且非 `.md` 结尾报 `KPK-MANIFEST-PATH` |
+| `skillInstructions` | 字符串；调用本插件任意 Skill 时以 `<plugin-instructions>` 拼在技能正文前，随开关启停 | 允许字段，按需精简 |
+| `sessionStart` | `{"skill": "<技能裸名>"}`；经 reminder 注入 `<plugin_session_start>` 块并在插件变更/技能目录变化时重算；找不到技能仅记 warn 日志不注入 | 非对象、空 skill、含 `:`、在 `plugin_root` 找不到对应技能均报 `KPK-MANIFEST-SESSIONSTART` |
+| `systemPrompt` / `systemPromptPath` | 各 ≤32768 字节，同时存在会拼接后注入；`systemPromptPath` 须 `./` 根内文件 | `KPK-MANIFEST-PROMPT` / `KPK-MANIFEST-PATH` |
+| `interface.skillOverrides` | key = 技能目录 basename（`skills/foo/SKILL.md` → `"foo"`），支持 `displayName`/`description`/`iconUrl` | 不改变调用名，文档规范约束 |
+| locale 匹配 | 精确 locale → 语言前缀 → `defaultLocale` 同语言前缀 → 同语言前缀字典序首个；每个 locale json 至少含一个受支持展示字段 | 文档规范约束 |
+| 符号链接 | 越出插件根/源根的软链在子目录安装被拒；路径 realpath 越界：`skills`/`agents` 报 error，`commands`/`systemPromptPath`/`interface.locales`/`cwd` 报 warn 忽略 | 包内越界软链报 `KPK-MANIFEST-SYMLINK`（跳过 `.git`） |
+
+### 7.2 Hook 运行器 IO 与退出码契约（1.8.0 `RSt`/`MSt`/`jSt`/`HSt`）
+
+| 进程结果 | 官方处理结果 |
+|---|---|
+| `exit 2` | `action: block`，取 stderr（trim 后非空则用之，否则默认 `Blocked by <event> hook`）作为拦截原因 |
+| `exit 0` 且 stdout JSON 含 `hookSpecificOutput.permissionDecision === "deny"` | `action: block`，原因取 `permissionDecisionReason`（回退 `message` 等） |
+| `exit 0` 且 stdout 为其他合法 JSON | 放行，并解析 `additionalContext` / `updatedInput` / `updatedToolOutput` / `message`（均在 `hookSpecificOutput` 内，`message` 顶层或内层皆可） |
+| `exit 0` stdout 非合法 JSON 或 schema 不符 | 放行（无附加输出） |
+| **`exit 1` 或任何其他非 0 非 2 退出码** | **放行（fail-open）**，只记 Hook 错误 `exited with exit code N` |
+| 超时（默认 30s，`timeout` 1–600 秒） | **放行（fail-open）**，先 SIGTERM 后 100ms SIGKILL，记 `timed out after Ns` |
+
+补充细则：
+- `additionalContext` 只有 `exitCode` 为 0/缺省、未超时、未出错且未 block 才拼进 `<hook_result hook_event="...">` 注入模型上下文；`updatedInput` 必须是非数组对象、`updatedToolOutput` 是字符串或数组才生效。
+- stdin 传入对象经 camelCase→snake_case 转换并附 `hook_event_name`、`session_id`、`cwd`、`tool_input` 等。
+- 同一次执行内按 `(cwd, command)` 去重；`matcher` 经 `new RegExp(matcher).test(...)`，非法正则 catch 后返回 false（永不触发）。
+- 组织托管 Hook（`enabledManagedHooks`）与用户插件 Hook（`enabledHooks`）分池；`policy.hooks.allowManagedOnly: true` 会屏蔽用户与全局配置 Hook，`policy.hooks.disabled` 可按事件名禁用。
+
+### 7.3 MCP 配置与运行时规则（`kV`/`SBt`/`nVt`/`AW`）
+
+- 配置 `kV` 支持 `stdio`、`http`、`sse` 三种 transport；未写 `transport` 时：`typeof command === "string"` → `stdio`，否则 `typeof url === "string"` → `http`。
+- 通用字段：`enabled`（默认 true）、`deferred`、`startupTimeoutMs`、`toolTimeoutMs`、`enabledTools`、`disabledTools`。
+- `stdio`：`command` 必须非空（`./` 或纯 PATH 名，禁裸相对子路径和绝对路径——带 `/` 的非 `./` 路径会被 `warn` 并跳过），`args`、`env`、`cwd`（`./` 开头根内）。`command === "node"` 在 Electron 桌面下改写成 `process.execPath` + `ELECTRON_RUN_AS_NODE=1`；默认 `cwd` 为插件根，`env` 自动合入 `KIMI_CODE_HOME`、`KIMI_PLUGIN_ROOT` 及受管 OAuth/baseUrl 身份变量。
+- `http`/`sse`：`url` 须为合法 URL，支持 `headers`、`auth: "oauth"`、`bearerTokenEnvVar`；卸载插件时官方对每个 url 调 `cancelAuthorizationFromConfiguration` 与 `invalidateFromConfiguration` 清理 OAuth。
+- 单服务开关：用户在设置里可单独启停某个 MCP server，持久化在 `installed.json` 的 `capabilities.mcpServers.<server>.enabled`；生效判断 `AW` 为 `capabilities.mcpServers[t]?.enabled ?? (manifestCfg.enabled !== false)`。插件级 `enabled` 仍为 loader 总启停依据；MCP 排查需两级都看。更新安装期间官方 `withMcpServersSuspended` 临时挂起本插件 MCP。
+
+### 7.4 安装源与 Marketplace 精确字段（`QU`/`GRt`/`JRt`）
+
+- 本地目录（`local-path`）：必须是绝对路径、存在且是目录；插件根就是该目录本身（不支持子目录后缀）。根找不到 manifest 时，官方在报错中列出最多两层内找到的 `kimi.plugin.json` 或 `.kimi-plugin/plugin.json` 子目录并给出安装地址建议（跳过 `.git`/`.kimi-plugin`/`node_modules`/`dist`/`build`/`out`/`target`/`coverage` 等目录名）。
+- git 子目录：`#<ref>:<子目录>`（`:` 分隔 ref 与 subpath，ref 不得含非法字符如 `..`/`~`/`^`/`:` 等）、GitHub `/tree/<ref>/<子目录>`、GitLab `/-/tree/...`。
+- 压缩包：`gRt` 识别 `.zip|.tar|.tgz|.gz|.bz2|.xz|.7z`；zip URL 也可走 `sha256sum` 校验（64 位 hex）。
+- Marketplace 条目 `JRt` 字段：
+  - 必需：`id`（字符串）、`source`（兼容 `url`/`downloadUrl`）。`type` 若存在必须为 `"plugin"`（兼容 `"managed"`/`"guide"`）。
+  - 可选：`displayName`（兼容 `name`，默认 `id`）、`version`（缺省尝试从源读取）、`sha256sum`（64 hex）、`clients`（过滤后仅保留 `desktop`/`cli`）、`platforms`（非空数组，`macos`/`darwin`→`darwin`、`windows`/`win32`→`win32`、`linux`、`cloud`）、`tier`（`official`/`curated`/`third-party`）、`distribution`（`category` 限 `official`/`third_party`）、`homepage`（兼容 `websiteURL`）、`iconUrl`、`filename`。
+  - `platforms` 含 `cloud` 且有匹配其他平台时按 `nW`/`RRt` 规则处理：`platforms` 全为 `cloud` 时 `RRt` 对所有桌面平台可用。

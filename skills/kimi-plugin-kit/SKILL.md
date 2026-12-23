@@ -1,7 +1,7 @@
 ---
 name: kimi-plugin-kit
 description: Kimi Code 插件工程规范与官方对齐 UI 工具包。所有插件建设必须注册为官方插件统一管理。规范插件官方注册（kimi.plugin.json）、在「设置 → 插件」可见与启停联动、DOM 注入入口生命周期、五类官方对齐 UI（左栏/右栏/会话详情/侧栏小面板/整页）与单色图标、目录打包、配置与用户数据隔离、SemVer 版本发布、本地安全与质量门自检。
-whenToUse: 当开发、新建、修改、打包、安装、审查或排查 Kimi Code 插件时使用，覆盖触发词：Kimi Code 插件开发、插件注册、kimi.plugin.json、manifest、官方设置插件列表、设置里插件开关、插件启停、/plugins、plugin lifecycle、卸载重装、插件打包、marketplace.json、插件 Hook、插件 MCP、插件斜杠命令 commands、左侧栏入口、右侧栏入口、PanelLauncher、会话详情入口、session-info、侧栏常驻小面板、side-widget、插件整页、full-page、loader.js、sidebar、aside.side、SVG 图标颜色统一、官方 CSS 变量对齐。
+whenToUse: 当开发、新建、修改、打包、安装、审查或排查 Kimi Code 插件时使用，覆盖触发词：Kimi Code 插件开发、插件注册、kimi.plugin.json、manifest、官方设置插件列表、设置里插件开关、插件启停、/plugins、plugin lifecycle、卸载重装、插件打包、marketplace.json、插件 Hook、Hook 拦截退出码 exit 2、插件 MCP、MCP 独立开关、sessionStart、skillInstructions、插件斜杠命令 commands、左侧栏入口、右侧栏入口、PanelLauncher、会话详情入口、session-info、侧栏常驻小面板、side-widget、插件整页、full-page、loader.js、sidebar、aside.side、SVG 图标颜色统一、官方 CSS 变量对齐。
 disableModelInvocation: false
 ---
 
@@ -39,19 +39,39 @@ disableModelInvocation: false
 ## 1. 九大工程规范（做插件必须逐项过一遍）
 
 ### 1. 官方注册与 Manifest / Interface
-- 插件根必须有 `kimi.plugin.json`（优先级高于 `.kimi-plugin/plugin.json`）。`name` 是官方插件 id，必须匹配 `[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*(@[A-Za-z0-9_-]+)?`，安装后在 `managed/<id>` 下的目录名应与 id 一致。
+- 插件根必须有 `kimi.plugin.json`（优先级高于 `.kimi-plugin/plugin.json`）。**不要同时放两份 manifest**：根文件生效、`.kimi-plugin/plugin.json` 会被遮蔽（`shadowedManifestPath`），容易改错文件。`name` 是官方插件 id，必须匹配 `[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*(@[A-Za-z0-9_-]+)?`，安装后在 `managed/<id>` 下的目录名应与 id 一致。
 - `version` 用语义化版本 SemVer；`description`、`license`、`interface.displayName`（中文友好显示名）、`interface.shortDescription` 非空。给用户看的名字走 `interface.displayName`，不要把生硬的英文 id 直接摆在设置页。
-- 多语言用 `interface.defaultLocale`（如 `zh-CN`）+ `interface.locales: "./locales/"`（每个 `<locale>.json` 提供平铺的 `displayName`/`shortDescription`/`longDescription` 等）。技能/MCP 在详情页的展示名用 `interface.skillOverrides` / `interface.mcpOverrides` 配置，它们不改变调用名。
-- **严禁写官方忽略并报诊断的字段**：`tools`、`apps`、`inject`、`configFile`、`config_file`、`bootstrap`。自造额外字段（如自定义 `tryPrompts`）必须知道官方不会消费它。
-- `skills`、`commands`、`agents`、`systemPromptPath` 只写以 `./` 开头且不越出插件根（符号链接解析后也不能越界）的路径，目标须真实存在。`mcpServers` 的 `command` 用 PATH 命令名或 `./` 根内脚本（禁止裸绝对路径脚本），`cwd` 用 `./` 开头且在根内。
-- `hooks` 每项只允许 `event`、`matcher`、`command`、`timeout` 四个键；`event` 必须是官方合法事件名，`timeout` 为 1–600 整数。`systemPrompt` 与 `systemPromptPath` 文件各自 ≤32KB。
-- 验收标准之一：`/plugins info <id>`（或设置页详情）无 error 级诊断。用本检查器跑：`python3 <插件根>/scripts/check.py <目标插件>/kimi.plugin.json`。
+- 多语言用 `interface.defaultLocale`（如 `zh-CN`）+ `interface.locales: "./locales/"`（每个 `<locale>.json` 提供平铺的 `displayName`/`shortDescription`/`longDescription`/`mcpOverrides`/`skillOverrides` 等）。展示名覆盖 `interface.skillOverrides` / `interface.mcpOverrides` 不改变调用名：
+  - `skillOverrides` 的 key 是**技能所在目录名（basename）**（例如 `skills/foo/SKILL.md` 对应 key `"foo"`），不是 `插件id:foo`；`mcpOverrides` 的 key 是 `mcpServers` 里的服务名。两者条目都支持 `displayName`、`description`、`iconUrl`。
+  - locale 文件匹配顺序：当前界面 locale 精确匹配 → 语言前缀（如 `zh`）→ `defaultLocale` 同语言前缀 → 同语言前缀字典序第一个。
+- **严禁写官方忽略并报诊断的字段**：`tools`、`apps`、`inject`、`configFile`、`config_file`、`bootstrap`。也不要手写 `rootSkillFallback`（它是官方根据根 `SKILL.md` 自动派生的内部字段，手写会被覆盖）。自造额外字段官方不会消费。
+- **路径声明硬规则（`./` 开头、realpath 不越出插件根、目标存在）**：
+  - `skills`（目录）与 `agents`（目录）：目标**必须是目录**。官方对非目录只报 warn 并跳过。
+  - **有 `./skills/` 子目录就必须显式声明 `"skills": "./skills/"`**（缺失时检查器报 `KPK-MANIFEST-SKILLS`）：官方在 `skills` 未声明时**只回退根目录 `SKILL.md`**（此时自动置 `root-skill-only` 模式只扫根那一个），**绝不自动扫描 `./skills/` 目录**！而 `agents` 未声明时若存在 `./agents/` 目录会自动采用。
+  - `commands`：可指向目录（支持多级子目录，如 `a/b.md` 的命令名为 `a/b`）或单个以 `.md` 结尾的文件；其他文件类型官方只报 warn 并忽略。命令 `.md` frontmatter 支持 `name`（覆盖默认命令名）、`description`；正文支持 `$ARGUMENTS` 占位符（未写占位但传了参数会自动在末尾追加 `ARGUMENTS: ...`）。
+  - `systemPromptPath` 必须是根内 `./` 文件；`interface.locales` 必须是根内 `./` 目录，且每个 `<locale>.json` 至少含一个官方支持的展示字段。包内**严禁指向插件根之外的符号链接**（`KPK-MANIFEST-SYMLINK`）。
+- **新增官方字段（1.8.0 已源码核实）**：
+  - `skillInstructions`（字符串）：本插件**任意一个 Skill 被调用时**，官方自动把这段文字包成 `<plugin-instructions>` 拼在该技能正文前面。它随官方开关启停、按需加载不占常驻提示词，适合放本插件所有技能共享的使用约束（如检查器命令、红线提醒）。推荐优先于常驻 `systemPrompt` 使用。
+  - `sessionStart`（对象 `{"skill": "<技能裸名>"}`）：让官方通过 reminder 机制把指定 Skill 正文以 `<plugin_session_start>` 块自动注入会话；插件安装/更新/启停变化时会触发内容重算刷新（工具与主提示词快照仍按官方提示在 `/new` 或 `/reload` 后完全收敛）。**硬坑**：`skill` 必须写**技能裸名**（不带 `插件id:` 前缀），且该技能必须真实存在于本插件声明的 `skills` 目录里——写错名字官方只在后台日志写一条 warn，**不报错也不注入**（检查器 `KPK-MANIFEST-SESSIONSTART` 会拦）。注意它会把技能全文注入会话，**只给真正需要常驻注入的规范/强约束插件使用，普通插件不要乱开**。
+  - `systemPrompt`（字符串）与 `systemPromptPath`（文件）：**各自** ≤32768 字节；两者同时存在时官方会拼接后注入，控制总量精简。`systemPrompt` 常驻每个会话，谨慎使用。
+- **MCP `mcpServers` 规范（1.8.0 源码核实）**：
+  - `transport` 可省略（有 `command` 自动判为 `stdio`，有 `url` 自动判为 `http`）；显式写 `transport` 只能是 `stdio`、`http`、`sse` 三者之一。
+  - `stdio`：必须有非空 `command`（只能是 PATH 纯命令名或 `./` 根内脚本，禁止 `bin/x` 或绝对路径），`cwd` 若写须为根内 `./` 路径。实用细节：桌面端 `command: "node"` 官方会自动改用客户端自带运行时（加 `ELECTRON_RUN_AS_NODE=1`，不依赖用户 PATH 有 node）；默认 `cwd` 为插件根，`env` 自动带 `KIMI_CODE_HOME`、`KIMI_PLUGIN_ROOT`。
+  - `http`/`sse`：必须有合法 `http://` 或 `https://` 的 `url`；支持 `headers`、`auth: "oauth"`、`bearerTokenEnvVar`（声明 `oauth` 的服务在卸载插件时官方会自动取消授权并清理 OAuth 凭据，不要自己把 token 硬编码进 manifest）。本机回环服务用 `http://127.0.0.1:端口/...`。
+  - 通用可选字段：`enabled`、`deferred`、`startupTimeoutMs`、`toolTimeoutMs`、`enabledTools`、`disabledTools`。**MCP 解析或校验失败官方只报 warn 并跳过该 server**，不会报 error 阻断安装，所以必须跑本检查器兜住（`KPK-MANIFEST-MCP`）。
+- `hooks` 每项只允许 `event`、`matcher`、`command`、`timeout` 四个键；`event` 必须是官方 20 个合法事件名之一，`timeout` 为 1–600 整数秒。验收标准之一：`/plugins info <id>`（或设置页详情）无 error 级诊断——但**注意大量配置错误（hooks 条目非法、MCP 配置非法、skills 非目录、sessionStart 技能不存在）官方只报 warn 甚至只写日志，不会显示为 error**，所以「`/plugins info` 没报错」不等于合规，必须跑本检查器 `python3 <插件根>/scripts/check.py <目标插件>/kimi.plugin.json` 并 exit 0。
 
 ### 2. 官方安装与「设置 → 插件」启停联动（重点硬规范）
 - **官方可见可启停的前提**：插件经官方通道安装——桌面「设置 → 插件 → 自定义（Custom）」弹窗输入本地目录路径（该输入框明确支持 https zip URL、GitHub 仓库 URL 或本地目录路径）或官方 TUI 的 `/plugins install <本地路径或URL>`，由官方 `installPlugin` 复制到 `~/.kimi-code/plugins/managed/<id>/` 并登记 `~/.kimi-code/plugins/installed.json`。
 - **铁律一：CLI 和桌面只运行 managed 副本**。只改源码目录不重装，线上不会变。安装/更新后用 `python3 <工具包>/scripts/install-plugin.py --check`（对打包源）或核对源与 `managed/<id>` 文件哈希确认已生效。
 - **铁律二：不要手改 `installed.json` 当热安装**。运行中的桌面 `PluginService` 有内存快照且不监视 `installed.json`；脚本直写磁盘不会让运行中的桌面立即识别。优先走官方 UI 安装或 TUI 官方 `/plugins` 命令。也不建议用 `kimi -p "/plugins install ..."` 去装插件——`-p` 下该文本会被当成自然语言交给模型自由发挥，不是官方安装器。
-- **铁律三：插件自带的 Hook 写进 manifest 的 `hooks`，不要往全局 `config.toml` 塞**。manifest 里的 `hooks` 只在插件启用时运行（客户端自动带 `cwd` 为插件根、`KIMI_PLUGIN_ROOT` 环境变量，命令里可直接用 `./hooks/...` 或 `${KIMI_PLUGIN_ROOT}`）。这样在「设置 → 插件」关掉本插件开关，Hook 就会被官方自动停用（运行中进程内也会自动刷新 Hook 集合）；打开开关即恢复。
+- **铁律三：插件自带的 Hook 写进 manifest 的 `hooks`，不要往全局 `config.toml` 塞**。manifest 里的 `hooks` 只在插件启用且状态 `ok` 时运行（客户端自动带 `cwd` 为插件根、`KIMI_PLUGIN_ROOT`/`KIMI_CODE_HOME` 环境变量，stdin JSON 字段为 snake_case 如 `tool_input`、`session_id`、`hook_event_name`）。这样在「设置 → 插件」关掉本插件开关，Hook 就会被官方自动停用（运行中进程内也会自动刷新 Hook 集合）；打开开关即恢复。
+  - **Hook 拦截退出码红线（极重要，写错等于没拦）**：
+    - 只有 **`exit 2`**（stderr 文本作为拦截理由）或 **`exit 0` 且 stdout 输出合法 JSON `{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"拦截原因"}}`** 才会真正触发官方拦截（`action: block`）。
+    - **`exit 1` 或其他非零退出码（3、127 等）不会拦截！** 官方把它们当作 Hook 执行出错记录到日志，然后 fail-open 放行。超时同样 fail-open 放行（默认超时 **30 秒**，manifest `timeout` 可设 1–600；超时先 SIGTERM、100ms 后 SIGKILL）。写 Hook 脚本时放行就明确 `sys.exit(0)`/`exit 0`，拦截就明确 `exit 2`，绝不用 `exit 1` 或裸抛异常表达拦截。
+    - `exit 0` 时 stdout 若输出 JSON，只识别 `{"message": "...", "hookSpecificOutput": {...}}` 结构：`hookSpecificOutput` 内可放 `additionalContext`（注入 `<hook_result>` 上下文给模型）、`updatedInput`（对象，改写工具入参）、`updatedToolOutput`（字符串或内容块数组，替换工具输出）、`message`。非拦截状态下想被采纳，必须 `exit 0` 且未超时未出错；stdout 不是合法 JSON 时按普通退出码 0 处理。
+    - `matcher` 是 JS `new RegExp(matcher)` 字符串：**正则语法写错不会报错，而是永远匹配不到（静默失效）**，交付前用 node 实测一次自己的 matcher。官方按 `(cwd, command)` 去重——同 cwd 下完全相同 command 的 Hook 只执行一次，不要写两条一模一样的 Hook。
+    - 企业/组织策略可能通过 `policy.hooks.allowManagedOnly: true` 或事件 `disabled` 黑名单屏蔽用户插件 Hook。在企业电脑上排查「插件开着但 Hook 不跑」时需知道这一点。
 - **铁律四：DOM 注入的左/右栏入口必须有「官方启停生命周期」**。官方开关管得住 manifest 的 `hooks`/`mcpServers`/`skills`/`commands`/`agents`/`systemPrompt`，但**管不住硬编码写进 `desktop-dist/index.html` 的 `<script src="...">` 标签**。因此任何 loader 注入都必须：
   1. 有两级守卫：`window.__<ns>Boot` 防脚本重复执行 + 当前挂载状态 `mounted` / `window.__<ns>Mounted` 表示「现在是否挂着」。
   2. 有 `isPluginEnabled()` 查询官方启用态，有 `teardown()` 完整清理：移除已挂载 DOM（按钮/面板/分组）、隐藏并关闭 overlay（`style.display='none'`）、`clearInterval`/`clearTimeout` 清掉全部定时器、移除 window/document 监听、断开 `MutationObserver`，并把挂载状态复位为 `false`（保证下次开启能重新干净挂载）。
@@ -60,8 +80,9 @@ disableModelInvocation: false
 - **铁律五：必须提供官方 `commands` 斜杠命令兜底入口**。每个有左/右栏 DOM 注入入口的插件，在 `kimi.plugin.json` 声明 `commands: "./commands/"` 并提供至少一个 `.md` 命令文件（调用名为 `/<插件id>:<命令名>`）。官方斜杠命令随官方开关自动启停，即使侧栏注入异常或被用户禁用，用户仍有官方受控入口。
 
 ### 3. 目录骨架与打包规范
-- 推荐骨架：`kimi.plugin.json`、`VERSION`/`CHANGELOG.md`/`README.md`（或版本集中在 manifest）、`skills/<skill>/SKILL.md`、`commands/*.md`、`agents/*.md`（可选）、`hooks/`、`scripts/`、`host/`（本地后端可选）、`web/`（页面可选）、`desktop/`（loader 可选）、`locales/`、`tests/`。
+- 推荐骨架：`kimi.plugin.json`、`VERSION`/`CHANGELOG.md`/`README.md`（或版本集中在 manifest）、`skills/<skill>/SKILL.md`（配显式 `"skills": "./skills/"`）、`commands/*.md`、`agents/*.md`（可选）、`hooks/`、`scripts/`、`host/`（本地后端可选）、`web/`（页面可选）、`desktop/`（loader 可选）、`locales/`、`tests/`。
 - 打包安装源/发布 zip 排除：`.git`、`.gitignore`、`build/`、`tests/`、`__pycache__/`、`*.pyc`、`.DS_Store`、`*.log`、临时文件与一切密钥/本地数据文件。官方 `copyPluginToManagedRoot` 有自己的复制规则，自带干净打包目录安装最可控。
+- **符号链接红线**：包内不得有解析后指向插件根之外的符号链接（官方安装 git/子目录源会直接拒绝 `escapes source root`；用本检查器 `KPK-MANIFEST-SYMLINK` 检查）。包内普通内部软链也尽量少用，优先放真实文件，避免打包或跨机拷贝时语义漂移。
 - shell 脚本保留 `0755` 权限；MCP `command` 若直接指向 `./` 脚本文件须存在且可执行（或经 `sh`/`python3`/`node` 解释器调用）。
 
 ### 4. 配置卫生与用户数据隔离
@@ -72,7 +93,15 @@ disableModelInvocation: false
 
 ### 5. 版本与发布规范
 - 版本号 SemVer（如 `1.2.0`），指定唯一权威源（推荐 `kimi.plugin.json.version`），所有镜像（`package.json`、锁文件、界面/代码 fallback 常量、`VERSION`、`CHANGELOG.md` 顶部条目）同步一致，交付前读实际 `managed` 安装产物版本核对。
-- 支持官方安装源：本地目录、https zip URL、GitHub 仓库 URL（支持 `/tree/<ref>`、`/releases/tag/<tag>`、`/commit/<sha>`）、自定义 marketplace JSON（`version: "2"`，`plugins` 数组每项含 `id`、`source`，可带 `displayName`、`clients`、`platforms`）。
+- 支持官方安装源（1.8.0 核实）：
+  - 本地目录：**必须直接指向含 `kimi.plugin.json` 的插件根目录的绝对路径**（本地路径不支持子目录后缀；指到父仓库根会报错并提示你检测到的子目录位置）。
+  - zip/归档 URL：支持 `.zip`、`.tar`、`.tgz`、`.gz`、`.bz2`、`.xz`、`.7z` 扩展名识别。
+  - Git / GitHub / GitLab 仓库（支持单仓库多插件的子目录安装）：`https://github.com/<owner>/<repo>`（根目录安装）、GitHub `/tree/<ref>/<子目录>`、`/releases/tag/<tag>`、`/commit/<sha>`、`.git` 结尾 git URL 带 `#<ref>:<子目录>`（如 `https://github.com/o/r.git#v1.0.0:plugins/foo`）、GitLab `/-/tree/<ref>/<子目录>`、ssh/`git@` SCP 地址带 `#ref:子目录`。子目录必须是不含 `..`、非绝对路径且不越出仓库根的相对路径。多插件 monorepo 若根目录没有 manifest，官方报错信息会列出仓库里发现的子插件并提示用子目录地址安装。
+  - 自定义 marketplace JSON：顶层是含 `plugins` 数组的对象（`"version": "2"` 兼容可用，但官方只把顶层 `version` 当可选字符串记录，不强制校验值）。`plugins` 每项必需 `id`（非空字符串）和 `source`（非空字符串，兼容旧别名 `url`/`downloadUrl`）；`type` 若写只能写 `"plugin"`（兼容旧值 `"managed"`/`"guide"`）。可选字段：
+    - `displayName`（兼容 `name`）、`description`（或 `shortDescription`/`longDescription`）、`version`（市场安装时可做版本一致性检查）、`homepage`（兼容 `websiteURL`）、`keywords`、`iconUrl`。
+    - `clients`：数组，**只认 `desktop`、`cli`**（写其他值会被静默过滤掉）。
+    - `platforms`：非空数组，认 `macos`/`darwin`、`windows`/`win32`、`linux`、`cloud`（内部归一为 `darwin`/`win32`/`linux`/`cloud`；写其他值会直接报错）。
+    - `sha256sum`：64 位十六进制 zip 包 SHA-256；市场安装校验与本地缓存（`plugins/cache/archives/`）都使用它，配了 `sha256sum` 的 zip 条目会强制核对哈希。注意 zip URL 带 `sha256sum` 时不能混用 `#` git fragment。
 
 ### 6. 安全与秘密保护
 - 本地 HTTP 服务只绑 `127.0.0.1`（绝不绑 `0.0.0.0`）；非公开写接口校验 `Origin` 与防 CSRF 凭据；限制请求体大小；文件路径参数防 `..` 路径穿越；上游请求设置超时与 TLS 校验。
@@ -89,12 +118,13 @@ disableModelInvocation: false
 - 自检入口：建议在 `commands/` 提供 `/插件id:doctor` 斜杠命令检查版本一致性、`enabled` 状态与核心依赖可用性。
 - **真机验收必做「官方设置开关实测」**（在桌面「设置 → 插件」真实点击开关，不能只跑模拟 stdin 测试）：
   - 开启时：插件 Hook/命令/MCP 正常，DOM 入口出现。
-  - 关闭后：manifest Hook 停止触发、MCP/Skill 官方目录停用、DOM loader 按 `teardown` 清掉侧栏入口（无残留按钮/定时器）。
+  - 关闭后：manifest Hook 停止触发、MCP/Skill/`sessionStart` 注入/官方命令等停用、DOM loader 按 `teardown` 清掉侧栏入口（无残留按钮/定时器）。
   - 重新开启后：功能与入口干净恢复、无重复挂载。
   - 覆盖安装/升级后：用户数据还在，`enabled:false` 不被悄悄改回 `true`（若测试时用户原本开着则恢复用户原开关状态）。
 
 ### 9. 客户端升级兼容复核
 - 客户端升级后：核对官方 `kimi.plugin.json` 支持字段与 `/plugins` 安装/启停行为是否有变；核对 `desktop-dist` CSS 中 `--text-*`/`--color-*`/`--p-*` 变量值与 `.btn-new-chat`、`.ui-button--md`、`.sit-link`、`aside.side`、`.side-footer`、`aside.session-info`、`.global-preview .pt-body` 锚点是否仍在；如有变化先更新 `visual-spec.md`、桥接 `tokens-bridge.css` 与检查器规则再改插件。
+- **1.8.0 复核基线（2026-12-23 已核对）**：上述 19 个核心 CSS 变量与全部五类锚点均仍在；manifest `name` 正则、禁字段、20 个 Hook 事件与 4 键 strict 未变；新增 `sessionStart`、`skillInstructions`、单 MCP 子开关（`installed.json` 的 `capabilities.mcpServers.<server>.enabled`）、MCP `transport` 推断与 OAuth、git 子目录安装等（细节见 `references/visual-spec.md` §7）。排查「插件开着但某个 MCP 工具没加载」时，除了顶层 `enabled` 还要查用户是否在设置里单独关掉了该 MCP server（`capabilities.mcpServers`）。
 
 ## 2. 五类官方对齐 UI 契约（`@kpk-ui kind=...`）
 
