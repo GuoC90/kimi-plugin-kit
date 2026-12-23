@@ -1,0 +1,53 @@
+{
+  "name": "kimi-plugin-kit",
+  "version": "0.2.1",
+  "description": "Kimi Code 插件工程规范与工具包：五类官方对齐 UI 契约、官方插件注册与设置启停联动、目录打包、配置数据隔离、版本发布、安全与生命周期规范，内置双闸门检查 Hook 与 check.py 校验器。",
+  "keywords": [
+    "kimi-code",
+    "plugin",
+    "manifest",
+    "lifecycle",
+    "ui-guideline",
+    "design-tokens",
+    "guard",
+    "规范"
+  ],
+  "author": "guochao",
+  "license": "MIT",
+  "skills": "./skills/",
+  "commands": "./commands/",
+  "hooks": [
+    {
+      "event": "PostToolUse",
+      "matcher": "^Skill$",
+      "command": "python3 ./hooks/ui_guard.py record-skill",
+      "timeout": 5
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "^(Edit|Write)$",
+      "command": "python3 ./hooks/ui_guard.py pretool-edit",
+      "timeout": 5
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "^Bash$",
+      "command": "python3 ./hooks/ui_guard.py pretool-bash",
+      "timeout": 5
+    }
+  ],
+  "interface": {
+    "displayName": "Kimi 插件工程规范",
+    "shortDescription": "插件官方注册启停、五类 UI 规范、打包与安全双闸门工具包",
+    "longDescription": "面向 Kimi Code 插件开发的统一工程规范与强制质量门：覆盖官方插件注册（kimi.plugin.json）与官方「设置 → 插件」可见可启停、左/右侧栏与会话详情/侧栏面板/整页五类官方对齐 UI 与单色图标契约、DOM 注入入口与官方开关联动的生命周期、目录打包、配置与用户数据隔离、SemVer 版本与官方分发源、本地安全边界与自检。内置 check.py 与由本插件官方开关统一启停的双闸门 Hook。",
+    "developerName": "guochao",
+    "defaultLocale": "zh-CN",
+    "locales": "./locales/",
+    "skillOverrides": {
+      "kimi-plugin-kit": {
+        "displayName": "Kimi 插件工程规范",
+        "description": "开发、修改或审查 Kimi Code 插件（注册/启停/打包/安全/UI 界面）时加载的工程规范与模板"
+      }
+    }
+  }
+}

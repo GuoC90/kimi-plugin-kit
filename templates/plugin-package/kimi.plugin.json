@@ -1,0 +1,34 @@
+{
+  "name": "example-plugin-kit",
+  "version": "1.0.0",
+  "description": "标准 Kimi Code 插件包骨架示例：官方注册、manifest hooks、commands、skills、多语言与启停状态接口。",
+  "keywords": [
+    "example",
+    "plugin"
+  ],
+  "license": "MIT",
+  "skills": "./skills/",
+  "commands": "./commands/",
+  "hooks": [
+    {
+      "event": "SessionStart",
+      "matcher": "startup",
+      "command": "python3 ./hooks/session_start.py",
+      "timeout": 5
+    }
+  ],
+  "interface": {
+    "displayName": "示例插件",
+    "shortDescription": "遵循 kimi-plugin-kit 工程规范的示例插件",
+    "longDescription": "演示官方 kimi.plugin.json 注册、设置页可见与启停、manifest hooks、官方斜杠命令、Skill 和多语言配置。",
+    "developerName": "your-name",
+    "defaultLocale": "zh-CN",
+    "locales": "./locales/",
+    "skillOverrides": {
+      "example-plugin-kit": {
+        "displayName": "示例插件助手",
+        "description": "使用示例插件的工作流"
+      }
+    }
+  }
+}

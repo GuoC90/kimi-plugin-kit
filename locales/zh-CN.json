@@ -1,0 +1,12 @@
+{
+  "displayName": "Kimi 插件工程规范",
+  "shortDescription": "插件官方注册启停、五类 UI 规范、打包与安全双闸门工具包",
+  "longDescription": "面向 Kimi Code 插件开发的统一工程规范与强制质量门：覆盖官方插件注册与「设置 → 插件」可见可启停、五类官方对齐 UI 与单色图标契约、DOM 注入入口与官方开关联动的生命周期、目录打包、配置与用户数据隔离、版本发布与本地安全。",
+  "developerName": "guochao",
+  "skillOverrides": {
+    "kimi-plugin-kit": {
+      "displayName": "Kimi 插件工程规范",
+      "description": "开发、修改或审查 Kimi Code 插件（注册/启停/打包/安全/UI 界面）时加载的工程规范与模板"
+    }
+  }
+}
