@@ -308,3 +308,18 @@ JS 文件头写 `/* @kpi-ui kind=<kind> */`（kind ∈ `left-entry` | `right-ent
   - 在官方设置把本插件开关切**关**（复选框 Value 1→0、`installed.json.enabled=false`、系统通知 `was disabled` 并实时移除技能）：本会话 `Write` 同一违规内容**直接落盘成功（`Wrote 189 bytes`）**，且 `audit.jsonl` 行数保持 `1` 不新增（证明当前桌面 Hook 运行器已移除本插件 Hook）。
   - 在官方设置把开关切回**开**（复选框 Value 0→1、`installed.json.enabled=true`、系统通知 `was enabled` 并恢复技能）：本会话再次 `Write` 违规内容**再次被闸门 2 拦截**（10 项违规），磁盘仍为上述 189 字节内容 sha256 未变，审计行数仍为 `1`。交付时插件开关保持开启。
 - 附带修正工作区名称同步：`projects.json` 与 `workspaces.json` 中指向旧 `kimi-plugin-ui` 的两条记录已备份后更新为 `kimi-plugin-kit`（备份 `*.bak-kpk-rename-*`），桌面运行时随后通过系统通知确认项目主目录与默认工作目录已切换为 `/Users/guochao/codeing/kimi-plugin-kit`。
+
+### 11.5 v0.2.2 小尾巴优化、`<script>` 手动注入 Hook 硬拦截与独立终审 APPROVE（2026-12-23）
+- 用户四项要求与落实：
+  1. 小尾巴清理：`references/visual-spec.md` 旧 `kimi-plugin-ui` 标题与 `sync-skill.py` 文字已清理；`templates/plugin-package/host/plugin-state.mjs` 状态接口只返回 `{ enabled: readEnabled() }`（真实 HTTP 子进程测试断言仅含 `enabled` 布尔值）；`SKILL.md` §3 第 4 步写入强制流程「改受管运行文件后必须升版本 + 重打包 + 官方重装 + 重跑受影响验证」。
+  2. Hook 硬拦截手动塞 `<script>`：`hooks/ui_guard.py` 对目标为 `desktop-dist/index.html` 的 `pretool-edit` 用 `Counter` 多重集比较新增 `<script ...>` 标签，`pretool-bash` 用 `shlex` 结构化分词解析重定向/`tee`/`sed -i` 且命令含 `<script` 时拦截，均 `exit 2`；**已加载 Skill 也不豁免**，纯删除标签/非 script 修改放行；`payload["cwd"]` 缺失回退 `os.getcwd()`。同步更新 `docs/DESIGN.md` §启动页 `<script>` 拦截规则、`README.md`、`CHANGELOG.md`，版本 `0.2.1` → `0.2.2`。
+  3. 全局 AGENTS.md 提示：实测 `~/.kimi-code/AGENTS.md`、`~/.agents/AGENTS.md`、`~/.kimi/AGENTS.md` 均不存在；用户条件为「有了的话要加入提示」，故未擅自新建，如实告知用户。
+  4. 交接文档：按用户此前要求继续在本会话工作，`HANDOFF.md` 本地保持删除（`D HANDOFF.md` 未提交，远端 Gitee 删除未推送）。
+- 缺陷修复记录：新 Bash 规则初版引用未定义变量 `cwd_str`，触发 `NameError` 被 Hook fail-open `except Exception: return 0` 吞掉导致 2 项测试失败；定位后改为读取 `payload.get("cwd")` 回退 `os.getcwd()`，54 项单测全部转绿。
+- 门禁与线上证据：
+  - `python3 -m unittest discover -s tests`：`Ran 54 tests ... OK`（含 Bash `<script>` 注入拦截、引号内 `>` 防误报、`plugin-state` HTTP 响应契约测试）。
+  - 全部模板 `.js` 与 `tests/lifecycle-harness.mjs` `node --check` 通过；`scripts/check.py` 对 2 个 manifest、5 个 loader、full-page HTML/CSS 全部 `[通过]`。
+  - `python3 scripts/install-plugin.py` 生成 28 文件干净安装源，通过桌面官方「设置 → 插件 → 安装自定义插件」弹窗安装更新；`managed` 版本 `0.2.2`、`installed.json` `enabled: true`、`install-plugin.py --check`（28 文件一致）与 `--check-registered` 均 exit 0。
+  - 线上真实 `Edit` 工具往 `/tmp/kpk-live-indexguard/desktop-dist/index.html` 插 `<script src="/evil.js"></script>` 被 managed Hook 准确拦截（exit 2），磁盘文件未变；临时 fixture、`install-src.prev-*` 已清理。
+  - 老插件（activation-mint、KCM、`desktop-dist` 注入点等）115 个文件 sha256 基线前后对比：`changed=0, missing=0`。
+- 独立代码终审（一次整合覆盖此前未盖章的生命周期 `reqSeq`/`lifecycle-harness.mjs`、v0.2.1 注册核验与本轮 v0.2.2 改动）：`agent-45`（全新上下文只读 `Agent(subagent_type="plan")`；显示名 `K3.1 Pro`，订阅/OAuth 渠道 provider `managed:kimi-code`，alias `kimi-code/k3.1-pro`，底层 model `k3.1-pro`）。首次运行中途宿主异常中断，恢复同一 agent 完成本轮（有效评审轮次 1 轮），verdict **`APPROVE`**，`BLOCKING: 无`，`SUGGESTIONS: 无`。评审中指出的 `docs/DESIGN.md` 目录树注释 `0.2.0` 残留已在评审完成前修正为 `0.2.2` 并由评审员复核确认。

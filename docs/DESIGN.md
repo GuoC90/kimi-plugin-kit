@@ -63,9 +63,9 @@
   - `install-plugin.py` 测试用 `KPK_MANAGED_DIR`（默认 `~/.kimi-code/plugins/managed/<manifest name>`）与 `KPK_BUILD_DIR`（默认 `<repo>/build/install-src`）。
 
 ### 版本规则
-- **唯一权威版本源**：`kimi.plugin.json` 的 `version` 字段（SemVer，当前 `0.2.1`）。
-- 镜像同步项：根 `VERSION` 文本文件（`0.2.0\n`）、`CHANGELOG.md` 首个版本标题 `## 0.2.0`。测试守护三者一致，且 `scripts/`、`hooks/` 源码不含硬编码版本字符串字面量；脚本运行时从 `kimi.plugin.json`（回退 `VERSION`）读取版本。
-- 本轮版本变更：`0.1.0` → `0.2.0`（官方插件化）→ `0.2.1`（强制全量官方注册红线与注册核验门禁）。
+- **唯一权威版本源**：`kimi.plugin.json` 的 `version` 字段（SemVer，当前 `0.2.2`）。
+- 镜像同步项：根 `VERSION` 文本文件（`0.2.2\n`）、`CHANGELOG.md` 首个版本标题 `## 0.2.2`。测试守护三者一致，且 `scripts/`、`hooks/` 源码不含硬编码版本字符串字面量；脚本运行时从 `kimi.plugin.json`（回退 `VERSION`）读取版本。
+- 版本演进：`0.1.0` → `0.2.0`（官方插件化）→ `0.2.1`（强制全量官方注册红线与注册核验门禁）→ `0.2.2`（手动塞 `<script>` Hook 硬拦截与小尾巴清理）。
 
 ### 运行环境约束
 - Hook 与脚本运行时兼容系统默认 `/usr/bin/python3`（**Python 3.9.6**）：只用标准库，不用 `tomllib` 或 3.10+ 类型联合语法。
@@ -113,9 +113,9 @@
 
 ```
 kimi-plugin-kit/                 # = ~/codeing/kimi-plugin-kit
-├── kimi.plugin.json             # 唯一权威版本源 version=0.2.1；声明 skills/commands/hooks/interface/locales
-├── VERSION                      # "0.2.0\n" 镜像
-├── CHANGELOG.md                 # 顶条 ## 0.2.0
+├── kimi.plugin.json             # 唯一权威版本源 version=0.2.2；声明 skills/commands/hooks/interface/locales
+├── VERSION                      # "0.2.2\n" 镜像
+├── CHANGELOG.md                 # 顶条 ## 0.2.2
 ├── README.md
 ├── .gitignore                   # 忽略 build/、__pycache__/ 等
 ├── docs/
@@ -172,6 +172,11 @@ kimi-plugin-kit/                 # = ~/codeing/kimi-plugin-kit
 - **受控判定**：显式新/旧标记（`@kpk-ui`、`@kpi-ui`、`kpk-ui:kind`、`kpi-ui:kind`）在 `.js`/`.html` 任意路径受控；插件上下文（向上 ≤8 层找到 `kimi.plugin.json` 或位于点名老插件目录内）下的 `desktop/` 子树 `.js` 与 `web/` 下 `index.html` 受控；有插件上下文且含 `aside.side` 或（`session-info`+`sit-link`）受控；KCM 指定 `src/` 文件受控；带标记的 `.css` 受控。`.md` 一律不受控；本插件源仓（`KPK_SOURCE_REPO_DIR` 默认 `~/codeing/kimi-plugin-kit`）与本插件所在插件根一律排除不受控。
 - **`pretool-bash`**：窄拦重定向、`tee`、以及 `sed -i`（正确解析 `-e`/`--expression`/`-f` 独立与附着式参数、`-i` 空后缀）**全部文件操作数**中的受控 `desktop/loader*.js` 或含 `@kpk-ui`/`@kpi-ui` 标记文件：先查闸门 1（未过提示加载 Skill），已过也提示改用 `Edit`/`Write` 走预览检查。
 - **fail-open 边界**：超时/崩溃/未预期异常 exit 0（轻量硬拦截而非绝对安全屏障，文档如实声明）。
+
+
+### 启动页 `<script>` 手动注入 Hook 硬拦截（v0.2.2 新增）
+- 规范红线升级为 Hook 强制拦截：凡目标路径为 `desktop-dist/index.html`（父目录名为 `desktop-dist`、文件名 `index.html`），在 `pretool-edit` 中对修改后的完整预览全文与原磁盘内容做多重集比较（`Counter`），只要**新增了任何 `<script ...>` 标签**（外部 `src` 或内联 `<script>` 都算新增）→ 直接 `exit 2` 拦截并说明禁止理由与官方插件注册安装指引。该规则**不受 Skill 是否已加载影响**（加载了本 Skill 也不允许靠手动塞 script 绕开官方插件托管）。纯删除标签或非新增 `<script>` 的修改放行，避免误伤正常维护。
+- `pretool-bash` 同步窄拦：命令中同时出现目标 `desktop-dist/index.html`、`<script` 以及覆写手段（`>`/`>>` 重定向、`tee`、`sed -i`）时 `exit 2` 拦截；官方客户端自身升级或既有安装脚本内部构建不因此受影响（Hook 只处理匹配的 Bash 命令字符串）。其余构建/测试命令照常放行。
 
 ## 7. 打包与安装一致性（`scripts/install-plugin.py`）
 

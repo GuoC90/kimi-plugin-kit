@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """kimi-plugin-kit 双闸门 Hook（manifest 驱动，纯标准库，兼容 Python 3.9，5s 超时内毫秒级执行）。"""
+from collections import Counter
 import hashlib
 import json
 import os
@@ -25,6 +26,24 @@ KCM_SRC_FILES = (
     "src/content/session-tidy.js",
     "src/content.js",
 )
+
+
+def _is_desktop_index_html(abs_p):
+    return abs_p.name == "index.html" and abs_p.parent.name == "desktop-dist"
+
+
+def _script_tag_counter(text):
+    return Counter(re.findall(r"<script\b[^>]*>", text, re.I))
+
+
+def _index_injection_msg(target_desc):
+    return (
+        "[kpk] 拦截向桌面启动页 desktop-dist/index.html 手动新增 <script> 标签：" + str(target_desc) + "\n"
+        "原因：硬编码往启动页塞 <script> 属于非官方托管注入，官方「设置 → 插件」开关无法管理它。"
+        "加载了 kimi-plugin-kit Skill 也不允许这样绕过官方插件体系。\n"
+        "正确做法：按 kimi-plugin-kit 第 0 条红线把插件做成 kimi.plugin.json 官方插件包，打包后通过桌面「设置 → 插件 → 自定义」"
+        "（或交互式 TUI /plugins install）官方安装到 managed/<id>，入口使用官方 commands 斜杠命令与插件 Hook/生命周期能力。"
+    )
 
 
 def _state_dir():
@@ -385,6 +404,12 @@ def cmd_pretool_edit(payload):
             return 0
         action = "Edit"
 
+    if _is_desktop_index_html(abs_p):
+        added_tags = _script_tag_counter(preview) - _script_tag_counter(disk_text or "")
+        if added_tags:
+            sys.stderr.write(_index_injection_msg(str(abs_p)) + "\n")
+            return 2
+
     if not is_controlled_target(abs_p, preview, disk_text):
         return 0
 
@@ -434,7 +459,21 @@ def _is_loader_target(raw_target, cwd_str):
     return False
 
 
-def _bash_overwrite_targets(command, cwd_str):
+def _is_index_html_target(raw_target, cwd_str):
+    t = raw_target.strip().strip('"').strip("'")
+    if not t:
+        return False
+    p = Path(t)
+    if not p.is_absolute():
+        p = Path(cwd_str) / p
+    try:
+        rp = p.resolve()
+    except OSError:
+        rp = p
+    return _is_desktop_index_html(rp)
+
+
+def _bash_overwrite_targets(command, cwd_str, target_pred=None):
     targets = []
     lex = shlex.shlex(command, posix=True, punctuation_chars=True)
     lex.whitespace_split = True
@@ -506,7 +545,8 @@ def _bash_overwrite_targets(command, cwd_str):
                             files.append(tj)
                         j += 1
                     targets.extend(files)
-    return [t for t in targets if _is_loader_target(t, cwd_str)]
+    pred = target_pred or _is_loader_target
+    return [t for t in targets if pred(t, cwd_str)]
 
 
 def cmd_pretool_bash(payload):
@@ -516,7 +556,12 @@ def cmd_pretool_bash(payload):
     command = ti.get("command")
     if not isinstance(command, str) or not command.strip():
         return 0
-    cwd_str = payload.get("cwd") if isinstance(payload.get("cwd"), str) and payload.get("cwd") else os.getcwd()
+    raw_cwd = payload.get("cwd")
+    cwd_str = raw_cwd if isinstance(raw_cwd, str) and raw_cwd else os.getcwd()
+    if "<script" in command.lower() and _bash_overwrite_targets(command, cwd_str, _is_index_html_target):
+        sys.stderr.write(_index_injection_msg("Bash direct write to desktop-dist/index.html") + "\n")
+        return 2
+
     hits = _bash_overwrite_targets(command, cwd_str)
     if not hits:
         return 0

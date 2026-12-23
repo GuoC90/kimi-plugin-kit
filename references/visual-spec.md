@@ -1,4 +1,4 @@
-# kimi-plugin-ui 官方视觉规格与五类契约参考
+# kimi-plugin-kit 官方视觉规格与五类契约参考
 
 > 基准来源：本机 `/Applications/Kimi Code.app/Contents/Resources/desktop-dist/assets/*.css` 与 `main-*.js` 实测提取（2026-12-23 复核）。规则中的 CSS 变量名在宿主 DOM 内直接引用；跨文档的 `web/` iframe 页面引用 `templates/full-page/web/tokens-bridge.css` 落同一组精确值。
 
@@ -156,7 +156,7 @@
    - 核对 `:root`（及 dark 选择器/`light-dark()`）下 `--color-text`、`--color-text-muted`、`--color-text-faint`、`--color-hover`、`--color-selected`、`--color-fill-1`、`--color-line`、`--color-bg`、`--color-sidebar-bg`、`--color-accent-soft`、`--p-hairline`、`--p-focus-ring`、`--p-focus-ring-w` 的值；若变化，更新 `templates/full-page/web/tokens-bridge.css` 与本文件表格，并在 `docs/DESIGN.md` 记录复核日期。
 2. 用正则（允许带 `[data-v-xxxx]` 属性）检索 `.btn-new-chat`、`.search`、`.ui-button--md`、`.pl`、`.sit-section`、`.sit-label`、`.sit-link`、`.session-info` 的最新 CSS 规则，与 §3 各节原值对比；若官方改了 padding/gap/高度/变量名，同步修改模板、`scripts/ui_contract.py` 对应规则与测试。
 3. 在 `main-*.js` 中确认 `PanelLauncher`、`.global-preview`、`.pt-body`、`aside.side`、`.side-footer`、`aside.session-info` 挂载锚点仍存在且层级关系一致。
-4. 升级版本号（修改 `VERSION` 与 `CHANGELOG.md` 顶部条目，跑版本测试），执行 `python3 scripts/sync-skill.py` 与 `--check`，重跑全套 unittest。
+4. 升级版本号（唯一权威源为 `kimi.plugin.json` 的 `version`，同步修改 `VERSION` 与 `CHANGELOG.md` 顶部条目并跑版本测试），执行 `python3 scripts/install-plugin.py` 打包，再走官方安装通道（桌面「设置 → 插件 → 自定义」或交互式 TUI `/plugins install`）更新安装到 `managed`，随后跑 `python3 scripts/install-plugin.py --check` 与 `--check-registered` 确认一致，并重跑全套 unittest 与受影响真机验收。
 
 
 ## 6. 官方插件注册与设置启停速查（v0.2.0 新增）

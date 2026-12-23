@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 - 2026-12-23
+
+- 清理评审小尾巴：`references/visual-spec.md` 旧名称与旧 `sync-skill.py` 维护文字改为 `kimi.plugin.json.version` 与 `install-plugin.py` 官方重装流程；`templates/plugin-package/host/plugin-state.mjs` 响应去掉多余 `plugin` 字段，严格只返回 `{enabled}`（补真实 HTTP 子进程测试验证）。
+- Hook 新增硬拦截（`hooks/ui_guard.py`）：向 `desktop-dist/index.html` 通过 Edit/Write（按完整预览新增 `<script>` 标签多重集判定，加载 Skill 也不放行）或 Bash 重定向/`tee`/`sed -i` 手动塞 `<script>` 时 `exit 2` 拦截并引导走官方插件注册通道；纯删除 `<script>` 或非 script 修改不误拦。
+- `SKILL.md` 强制工作流补充「改动受管文件后必须升版本、重打包、官方重装、跑 `--check` 与 `--check-registered` 并重跑受影响真实验证」规则。
+
 ## 0.2.1 - 2026-12-23
 
 - 新增第 0 条最高硬原则：后续所有插件建设一律注册为官方插件统一管理（`kimi.plugin.json` + 官方通道安装至 `managed/<id>` + `installed.json` 托管 + 官方设置可见可启停），明确禁止裸 Skill 目录冒充插件、仅 `desktop-dist` 硬编码 `<script>` 野路子形态、手改 `installed.json` 或 `kimi -p` 模型代装、全局 `config.toml` 放插件 Hook。

@@ -30,7 +30,7 @@ disableModelInvocation: false
 
 **严禁作为最终交付形态**：
 - 只放一个 `~/.kimi-code/skills/<名字>/` 裸 Skill 目录就当作「插件做完了」（裸 Skill 不是官方插件，官方设置里看不到也不能启停）；
-- 只靠手改 `desktop-dist/index.html` 加 `<script>` 标签运行、没有官方 `kimi.plugin.json` 和官方托管登记的「野路子插件」（存量老插件的历史注入点只能在其既有维护语境处理，新建插件一律禁止；老插件迁移时也必须升级成官方注册形态）；
+- 手动往 `desktop-dist/index.html` 塞 `<script>` 标签建「野路子插件」（存量老插件的历史注入点只能在其既有维护语境处理，新建插件一律禁止；老插件迁移时也必须升级成官方注册形态）。**Hook 已硬拦截此行为**：用 `Edit`/`Write` 向 `desktop-dist/index.html` 新增任何 `<script>` 标签（即使已加载本 Skill 也不豁免）或用 Bash 重定向/`tee`/`sed -i` 塞 `<script>`，都会直接被 `exit 2` 拦下；
 - 用脚本手写/合并 `installed.json` 冒充官方安装（运行中的桌面 `PluginService` 有内存快照不会热读），或用 `kimi -p "/plugins install ..."` 让模型自由写脚本代装；
 - 把插件自己的 Hook 写进全局 `config.toml` 而不是 manifest `hooks`（官方开关管不到 `config.toml` 里的 Hook）。
 
@@ -119,4 +119,4 @@ UI 详细数值表见 `<插件根>/references/visual-spec.md`。标记写 `/* @k
 1. **先加载本 Skill 再改代码**：本插件自带的 Hook 已按官方插件规则挂载，修改受控插件 UI 文件前若提示「闸门 1 未加载」，调用当前 Skill 列表中本插件的规范 Skill（`<插件id>:<skill名>`，本机实测调用名为 `kimi-plugin-kit`（以当前 Skill 列表显示的名为准））后重试。
 2. **选模板与清单模板起步**：UI 从 `templates/` 对应类别复制，插件工程骨架从 `templates/plugin-package/` 参考；把模板里的 `PLUGIN_ID` 和状态接口地址换成目标插件真实值，并配套实现后端只读 `/plugin-state` 接口。
 3. **写完立即自检**：`python3 <插件根>/scripts/check.py <插件的 kimi.plugin.json 与全部改动 .js/.html/.css 文件>`，全部 exit 0。
-4. **官方安装注册并真机验收（不过不算交付）**：通过桌面「设置 → 插件 → 自定义」本地路径或交互式 TUI `/plugins install` 走官方安装；随后运行 `python3 <本规范插件根>/scripts/check.py <目标插件 kimi.plugin.json 路径> --require-registered` 必须 exit 0；并在官方「设置 → 插件」实测开关启停、确认桌面内可见与按第 1.8 节保留用户数据。不要为了让检查通过而删测试断言或伪造状态文件。
+4. **官方安装注册并真机验收（不过不算交付）**：改动任何受管文件（清单、Skill、脚本、Hook、模板、规范参考）后都必须先把 `kimi.plugin.json` 的 `version` 升一版（同步 `VERSION`、`CHANGELOG.md` 顶条），重新打包，再通过官方通道（桌面「设置 → 插件 → 自定义」或交互式 TUI `/plugins install`）安装更新 `managed` 副本。随后运行 `python3 <本规范插件根>/scripts/install-plugin.py --check`、`--check-registered` 以及 `python3 <本规范插件根>/scripts/check.py <目标插件 kimi.plugin.json 路径> --require-registered`，全部 exit 0；并**重跑受影响的测试与真实会话验证**（在官方「设置 → 插件」实测开关启停、确认桌面内可见与按第 1.8 节保留用户数据）。不要为了让检查通过而删测试断言或伪造状态文件。

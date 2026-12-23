@@ -2,7 +2,7 @@
 
 `kimi-plugin-kit` 是一个 **Kimi Code 官方原生插件**（前身是 `kimi-plugin-ui` v0.1.0），把「插件 UI 官方对齐」扩展为完整的插件工程规范与双闸门质量工具，并提供插件自带的 Skill、官方斜杠命令和随官方开关启停的 Hook。
 
-当前权威版本：`kimi.plugin.json` 的 `version`（`0.2.1`）。唯一设计文档见 [`docs/DESIGN.md`](docs/DESIGN.md)，视觉与机制速查见 [`references/visual-spec.md`](references/visual-spec.md)。
+当前权威版本：`kimi.plugin.json` 的 `version`（`0.2.2`）。唯一设计文档见 [`docs/DESIGN.md`](docs/DESIGN.md)，视觉与机制速查见 [`references/visual-spec.md`](references/visual-spec.md)。
 
 ## 它能规范什么
 
@@ -20,6 +20,7 @@
 - 新建或迭代的任何插件都必须有 `kimi.plugin.json` 并经官方通道安装到 `plugins/managed/<id>`、登记进 `plugins/installed.json`，在官方「设置 → 插件」可见且由官方开关启停。
 - 不允许把 `~/.kimi-code/skills/` 下的裸 Skill、只往 `desktop-dist/index.html` 塞 `<script>` 的脚本、手改 `installed.json` 或 `kimi -p` 模型代装当作官方插件交付。
 - 插件自带 Hook 写 manifest `hooks`（随官方开关启停），并提供 `commands` 斜杠命令入口。
+- Hook 硬拦截手动往 `desktop-dist/index.html` 新增 `<script>` 标签（`Edit`/`Write` 或 Bash 直写），即使已加载本 Skill 也不允许绕过官方插件托管；纯删除标签或非 script 修改不误拦。
 
 交付前跑官方注册托管核验（只读，不改任何记录）：
 

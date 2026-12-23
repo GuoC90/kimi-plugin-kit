@@ -271,6 +271,71 @@ class PreToolEditGateTests(HookTestBase):
         self.assertEqual(self.audit_lines(), [])
 
 
+class IndexHtmlScriptGuardTests(HookTestBase):
+    def make_index_html(self):
+        p = self.tmp / "fake-app" / "desktop-dist" / "index.html"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        html = '<html><head><script src="/boot.js"></script><script type="module" src="/assets/main.js"></script></head><body><div id="app"></div></body></html>'
+        p.write_text(html, encoding="utf-8")
+        return p, html
+
+    def test_edit_write_add_script_blocked_even_with_skill_state(self):
+        p, orig = self.make_index_html()
+        # 无 Skill 状态 Write 新增 script → 拦截
+        r = self.call_hook("pretool-edit", {
+            "session_id": "s_inj1", "tool_name": "Write",
+            "tool_input": {"path": str(p), "content": orig.replace("</head>", '<script src="/evil/loader.js"></script></head>')},
+        })
+        self.assertEqual(r.returncode, 2, "新增 script 标签应被拦: %s" % r.stderr)
+        self.assertIn("desktop-dist/index.html", r.stderr)
+        self.assertEqual(p.read_text(encoding="utf-8"), orig)
+
+        # 有合法 Skill 状态 Edit 新增 script → 同样拦截（不受加载 Skill 豁免）
+        sid = "s_inj2"
+        self.record_skill(sid)
+        r2 = self.call_hook("pretool-edit", {
+            "session_id": sid, "tool_name": "Edit",
+            "tool_input": {"path": str(p), "old_string": "</head>", "new_string": '<script src="/evil2.js"></script></head>'},
+        })
+        self.assertEqual(r2.returncode, 2, "加载 Skill 后也不能手动往 index.html 塞 script")
+        self.assertEqual(p.read_text(encoding="utf-8"), orig)
+
+    def test_non_script_edit_or_removal_allowed(self):
+        p, orig = self.make_index_html()
+        # 非 script 修改无状态直接放行
+        r = self.call_hook("pretool-edit", {
+            "session_id": "s_ok1", "tool_name": "Edit",
+            "tool_input": {"path": str(p), "old_string": '<div id="app">', "new_string": '<div id="app">x'},
+        })
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # 删除已有 script 标签不被本规则拦截
+        r2 = self.call_hook("pretool-edit", {
+            "session_id": "s_ok2", "tool_name": "Edit",
+            "tool_input": {"path": str(p), "old_string": '<script src="/boot.js"></script>', "new_string": ""},
+        })
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+
+    def test_bash_script_injection_blocked(self):
+        p, _ = self.make_index_html()
+        self.record_skill("s_bash_inj")
+        for cmd in (
+            "sed -i 's|</head>|<script src=\"/x.js\"></script></head>|' %s" % p,
+            "echo '<script src=\"/x.js\"></script>' >> %s" % p,
+            "cat > %s <<'EOF'\n<script src=\"/x.js\"></script>\nEOF" % p,
+        ):
+            r = self.call_hook("pretool-bash", {"session_id": "s_bash_inj", "tool_name": "Bash", "tool_input": {"command": cmd}})
+            self.assertEqual(r.returncode, 2, "Bash 直写塞 script 应被拦: %s (%s)" % (cmd, r.stderr))
+
+    def test_bash_no_false_positive_on_quoted_python_strings(self):
+        # 普通 Bash 跑 Python 脚本，其字符串里含有路径、<script> 和 > 符号但无 shell 重定向指向 index.html 时不得误拦
+        cmd = (
+            "python3 -c \"from pathlib import Path; p=Path('/tmp/some/desktop-dist/index.html'); "
+            "t='<html><script src=\\\"x\\\"></script></html>'; p.write_text(t if 1>0 else t)\""
+        )
+        r = self.call_hook("pretool-bash", {"session_id": "s_no_fp", "tool_name": "Bash", "tool_input": {"command": cmd}})
+        self.assertEqual(r.returncode, 0, "引号内字符串的 > 和路径不得误报为 shell 重定向: %s" % r.stderr)
+
+
 class PreToolBashTests(HookTestBase):
     def test_bash_narrow_overwrite_and_sed_variants(self):
         root = self.make_plugin("bashp")

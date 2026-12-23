@@ -31,7 +31,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify({ enabled: readEnabled(), plugin: PLUGIN_ID }));
+  res.end(JSON.stringify({ enabled: readEnabled() }));
 });
 
 // 安全红线：只绑回环地址 127.0.0.1，绝不绑 0.0.0.0

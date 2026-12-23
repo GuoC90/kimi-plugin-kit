@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -144,6 +145,71 @@ class InstallerQualityGateTests(unittest.TestCase):
         ch.write_text(re.sub(r"^##\s+\S+", "## " + v, ch.read_text(encoding="utf-8"), count=1, flags=re.M), encoding="utf-8")
         r = self.run_pack()
         self.assertEqual(r.returncode, 0, "合法 SemVer 预发布版本不应被误判: %s" % (r.stdout + r.stderr))
+
+
+class SmallTailAndStateEndpointTests(unittest.TestCase):
+    def test_visual_spec_has_no_stale_names_or_old_script(self):
+        txt = (REPO / "references" / "visual-spec.md").read_text(encoding="utf-8")
+        self.assertNotIn("sync-skill.py", txt)
+        self.assertNotIn("kimi-plugin-ui", txt)
+        self.assertIn("kimi-plugin-kit", txt)
+
+    def test_plugin_state_http_returns_only_enabled_bool(self):
+        import socket, time, urllib.request, urllib.error
+        node = Path.home() / "codeing" / "node" / "bin" / "node"
+        if not node.is_file():
+            import shutil
+            node = shutil.which("node")
+        self.assertIsNotNone(node)
+
+        with tempfile.TemporaryDirectory() as td:
+            kh = Path(td)
+            (kh / "plugins").mkdir()
+            inst_file = kh / "plugins" / "installed.json"
+            inst_file.write_text(json.dumps({"version": 1, "plugins": [{"id": "state-test", "enabled": False}]}), encoding="utf-8")
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+
+            import os
+            env = dict(os.environ, PORT=str(port), PLUGIN_ID="state-test", KIMI_CODE_HOME=str(kh))
+            script = REPO / "templates" / "plugin-package" / "host" / "plugin-state.mjs"
+            proc = subprocess.Popen([str(node), str(script)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                url = "http://127.0.0.1:%d/plugin-state" % port
+                last_err = None
+                for _ in range(40):
+                    try:
+                        with urllib.request.urlopen(url, timeout=1) as resp:
+                            data = json.loads(resp.read().decode("utf-8"))
+                            break
+                    except Exception as e:
+                        last_err = e
+                        time.sleep(0.1)
+                else:
+                    self.fail("plugin-state 服务未在 4s 内就绪: %s" % last_err)
+                self.assertEqual(set(data.keys()), {"enabled"}, "响应必须只包含 enabled 字段: %s" % data)
+                self.assertIs(data["enabled"], False)
+                self.assertEqual(data["enabled"], False)
+
+                inst_file.write_text(json.dumps({"version": 1, "plugins": [{"id": "state-test", "enabled": True}]}), encoding="utf-8")
+                with urllib.request.urlopen(url, timeout=2) as resp2:
+                    data2 = json.loads(resp2.read().decode("utf-8"))
+                self.assertEqual(set(data2.keys()), {"enabled"})
+                self.assertIs(data2["enabled"], True)
+
+                try:
+                    urllib.request.urlopen("http://127.0.0.1:%d/other" % port, timeout=2)
+                    self.fail("非状态路径应返回 404")
+                except urllib.error.HTTPError as e:
+                    self.assertEqual(e.code, 404)
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except Exception:
+                    proc.kill()
+                    proc.wait(timeout=3)
 
 
 class VersionAndManifestIdentityTests(unittest.TestCase):
