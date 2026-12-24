@@ -1,3 +1,5 @@
+> **【历史归档 · 非现行规范】** 本文为 v0.1.0 初始实施计划存档，仅作历史记录保留（其中 `scripts/sync-skill.py`、`VERSION` 为唯一版本源、独立 `SKILL.md`、overlay 顶栏按钮、`kpi-ui` 标记等均为早期方案，均已过时或被后续版本取代）。当前唯一权威设计文档为 `docs/DESIGN.md`，现行规范见 `skills/kimi-plugin-kit/SKILL.md` 与 `references/visual-spec.md`，版本权威源为 `kimi.plugin.json.version`。
+
 # Kimi Code 插件 UI 统一规范（官方视觉对齐 + Skill + PreToolUse 双闸门 Hook + 存量迁移）
 
 > 本文件只保存计划。按用户要求，当前阶段不修改任何业务代码、不写入 `config.toml`、不改 `~/.kimi-code` 下任何现有文件；实施须待本计划批准后开始。

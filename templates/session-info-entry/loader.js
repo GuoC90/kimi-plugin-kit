@@ -7,12 +7,16 @@
   var PLUGIN_ID = 'my-plugin';
   var STATE_URL = 'http://127.0.0.1:17890/plugin-state';
   var POLL_MS = 4000;
+  var STATE_TIMEOUT_MS = 1500;
+  var MOUNT_RETRY_MS = 500;
+  var MAX_MOUNT_RETRIES = 20;
   var SECTION_ID = 'kpi-sit-entry-section';
   var STYLE_ID = 'kpi-sit-entry-style';
 
   var mounted = false;
   var pollTimer = null;
-  var timers = [];
+  var mountRetryTimer = null;
+  var mountAttempts = 0;
   var epoch = 0;
   var reqSeq = 0;
 
@@ -89,10 +93,24 @@
 
   function isPluginEnabled() {
     if (typeof fetch !== 'function') { return Promise.resolve(false); }
-    return fetch(STATE_URL, { method: 'GET', credentials: 'omit' })
+    var ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+    var timer = null;
+    var opts = { method: 'GET', credentials: 'omit' };
+    if (ctrl) { opts.signal = ctrl.signal; }
+    var timeoutPromise = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        if (ctrl) { try { ctrl.abort(); } catch (e) {} }
+        reject(new Error('plugin-state timeout'));
+      }, STATE_TIMEOUT_MS);
+    });
+    var req = fetch(STATE_URL, opts)
       .then(function (res) { return res.ok ? res.json() : { enabled: false }; })
-      .then(function (data) { return Boolean(data && data.enabled === true); })
-      .catch(function () { return false; });
+      .then(function (data) {
+        return Boolean(data && data.enabled === true && (!data.plugin || data.plugin === PLUGIN_ID));
+      });
+    return Promise.race([req, timeoutPromise])
+      .then(function (ok) { if (timer) { clearTimeout(timer); timer = null; } return ok; })
+      .catch(function () { if (timer) { clearTimeout(timer); timer = null; } return false; });
   }
 
   function mount(links) {
@@ -124,17 +142,32 @@
     return true;
   }
 
+  function clearAllTimers() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (mountRetryTimer) { clearTimeout(mountRetryTimer); mountRetryTimer = null; }
+  }
+
   function teardown() {
     epoch += 1;
     var domNode = document.getElementById(SECTION_ID);
-    if (domNode && domNode.parentNode) { domNode.remove(); }
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-    while (timers.length) { clearInterval(timers.pop()); }
-    if (typeof mountRetryTimer !== 'undefined' && mountRetryTimer) { clearTimeout(mountRetryTimer); mountRetryTimer = null; }
+    if (domNode) { domNode.remove(); }
+    var st = document.getElementById(STYLE_ID);
+    if (st) { st.remove(); }
+    clearAllTimers();
     window.removeEventListener('focus', onForeground);
     document.removeEventListener('visibilitychange', onForeground);
     mounted = false;
     window.__kpiSitMounted = false;
+  }
+
+  function scheduleMountRetry(myEpoch) {
+    if (mountRetryTimer || mountAttempts >= MAX_MOUNT_RETRIES) { return; }
+    mountAttempts += 1;
+    mountRetryTimer = setTimeout(function () {
+      mountRetryTimer = null;
+      if (myEpoch !== epoch) { return; }
+      reconcile();
+    }, MOUNT_RETRY_MS);
   }
 
   function reconcile() {
@@ -145,17 +178,21 @@
       if (!enabledState) {
         teardown();
         startPolling();
-      } else if (!mounted) {
-        mount();
+      } else {
+        startPolling();
+        if (!mounted || !document.getElementById(SECTION_ID)) {
+          if (!mount()) { scheduleMountRetry(myEpoch); }
+        }
       }
     });
   }
 
   function startPolling() {
-    if (pollTimer) { return; }
-    pollTimer = setInterval(function () {
-      if (!document.hidden) { reconcile(); }
-    }, POLL_MS);
+    if (!pollTimer) {
+      pollTimer = setInterval(function () {
+        if (!document.hidden) { reconcile(); }
+      }, POLL_MS);
+    }
     window.removeEventListener('focus', onForeground);
     document.removeEventListener('visibilitychange', onForeground);
     window.addEventListener('focus', onForeground);
@@ -163,7 +200,9 @@
   }
 
   function onForeground() {
-    if (!document.hidden) { reconcile(); }
+    if (document.hidden) { return; }
+    mountAttempts = 0;
+    reconcile();
   }
 
   reconcile();

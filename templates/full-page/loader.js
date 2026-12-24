@@ -5,11 +5,20 @@
   window.__kpiFullPageBoot = true;
 
   var PAGE_URL = 'http://127.0.0.1:17890/';
-  var PAGE_TITLE = '示例面板';
   var OVERLAY_ID = 'kpi-fullpage-overlay';
+  var STYLE_ID = 'kpi-fullpage-style';
+  var PLUGIN_ID = 'my-plugin';
+  var STATE_URL = 'http://127.0.0.1:17890/plugin-state';
+  var POLL_MS = 4000;
+  var STATE_TIMEOUT_MS = 1500;
   var iframeEl = null;
   var overlayEl = null;
   var isOpen = false;
+  var enabledNow = false;
+  var pollTimer = null;
+  var mounted = false;
+  var epoch = 0;
+  var reqSeq = 0;
 
   var CSS = `
 .kpi-overlay {
@@ -26,61 +35,10 @@
   font-family: var(--font-ui);
   min-width: 0;
 }
-.kpi-overlay-header {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  height: 44px;
-  padding: 0 var(--space-3);
-  border-bottom: var(--p-hairline) solid var(--color-line);
-  background: var(--color-bg);
-  flex: none;
-}
-.kpi-overlay-title {
-  font-family: var(--font-ui);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  color: var(--color-text);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.kpi-overlay-status {
-  flex: 1;
-  min-width: 0;
-  font-family: var(--font-ui);
-  font-size: var(--text-xs);
-  color: var(--color-text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.kpi-overlay-btn {
-  height: 30px;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--color-text);
-  font-family: var(--font-ui);
-  font-size: var(--text-xs);
-  cursor: pointer;
-  flex: none;
-}
-.kpi-overlay-btn:hover {
-  background: var(--color-hover);
-}
-.kpi-overlay-btn:focus-visible {
-  outline: none;
-  box-shadow: var(--p-focus-ring);
-}
 .kpi-overlay-body {
   flex: 1;
   min-height: 0;
+  width: 100%;
   position: relative;
   background: var(--color-bg);
 }
@@ -107,6 +65,10 @@
     }
   }
 
+  function emitState(open) {
+    window.dispatchEvent(new CustomEvent('kpi-fullpage:state', { detail: { open: Boolean(open), plugin: PLUGIN_ID } }));
+  }
+
   function ensureOverlay() {
     var existing = document.getElementById(OVERLAY_ID);
     if (existing) {
@@ -114,26 +76,16 @@
       iframeEl = existing.querySelector('iframe');
       return overlayEl;
     }
-    if (!document.getElementById('kpi-fullpage-style')) {
+    if (!document.getElementById(STYLE_ID)) {
       var st = document.createElement('style');
-      st.id = 'kpi-fullpage-style';
+      st.id = STYLE_ID;
       st.textContent = CSS;
       document.head.appendChild(st);
     }
 
     var host = document.createElement('div');
     host.innerHTML =
-      '<div class="kpi-overlay" id="kpi-fullpage-overlay" role="region" aria-label="示例面板">' +
-        '<div class="kpi-overlay-header">' +
-          '<span class="kpi-overlay-title">示例面板</span>' +
-          '<span class="kpi-overlay-status">页面已就绪</span>' +
-          '<button type="button" class="kpi-overlay-btn kpi-overlay-external">' +
-            '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-            '<path d="M14 4h6v6M20 4l-9 9"></path><path d="M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6"></path></svg>' +
-            '<span>在独立窗口打开</span>' +
-          '</button>' +
-          '<button type="button" class="kpi-overlay-btn kpi-overlay-close">返回对话 (Esc)</button>' +
-        '</div>' +
+      '<div class="kpi-overlay" id="kpi-fullpage-overlay" role="region" aria-label="插件整页面板">' +
         '<div class="kpi-overlay-body"></div>' +
       '</div>';
     overlayEl = host.firstChild;
@@ -146,12 +98,6 @@
     iframeEl.setAttribute('loading', 'eager');
     body.appendChild(iframeEl);
 
-    overlayEl.querySelector('.kpi-overlay-external').addEventListener('click', function () {
-      window.open(PAGE_URL, '_blank', 'noopener');
-    });
-    overlayEl.querySelector('.kpi-overlay-close').addEventListener('click', function () {
-      closeOverlay();
-    });
     window.addEventListener('keydown', onKeydown);
     window.addEventListener('resize', onResize);
     return overlayEl;
@@ -169,55 +115,52 @@
     syncLeftOffset();
   }
 
-  var enabledNow = false;
-
   function showOverlayInternal() {
     ensureOverlay();
     syncLeftOffset();
     isOpen = true;
     overlayEl.style.display = 'flex';
+    emitState(true);
   }
 
   function openOverlay() {
-    if (!enabledNow) { return false; }
+    if (!enabledNow) {
+      emitState(false);
+      return false;
+    }
     showOverlayInternal();
     return true;
   }
 
   function closeOverlay() {
+    isOpen = false;
     if (overlayEl) {
-      isOpen = false;
       overlayEl.style.display = 'none';
     }
+    emitState(false);
   }
 
-  var PLUGIN_ID = 'my-plugin';
-  var STATE_URL = 'http://127.0.0.1:17890/plugin-state';
-  var POLL_MS = 4000;
-  var pollTimer = null;
-  var timers = [];
-  var mounted = false;
-  var epoch = 0;
-  var reqSeq = 0;
+  function onEntryToggle(ev) {
+    var d = ev && ev.detail;
+    if (!d || d.plugin !== PLUGIN_ID) { return; }
+    if (d.open) { openOverlay(); } else { closeOverlay(); }
+  }
 
-  function isPluginEnabled() {
-    if (typeof fetch !== 'function') { return Promise.resolve(false); }
-    return fetch(STATE_URL, { method: 'GET', credentials: 'omit' })
-      .then(function (res) { return res.ok ? res.json() : { enabled: false }; })
-      .then(function (data) { return Boolean(data && data.enabled === true); })
-      .catch(function () { return false; });
+  function clearAllTimers() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
   }
 
   function teardown() {
     epoch += 1;
     enabledNow = false;
-    if (isOpen) { closeOverlay(); }
+    closeOverlay();
     var node = document.getElementById(OVERLAY_ID);
-    if (node && node.parentNode) { node.remove(); }
+    if (node) { node.remove(); }
+    var st = document.getElementById(STYLE_ID);
+    if (st) { st.remove(); }
     overlayEl = null;
     iframeEl = null;
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-    while (timers.length) { clearInterval(timers.pop()); }
+    clearAllTimers();
     window.removeEventListener('keydown', onKeydown);
     window.removeEventListener('resize', onResize);
     window.removeEventListener('focus', onForeground);
@@ -238,15 +181,41 @@
         enabledNow = true;
         mounted = true;
         window.__kpiFullPageMounted = true;
+        startPolling();
       }
     });
   }
 
+  function isPluginEnabled() {
+    if (typeof fetch !== 'function') { return Promise.resolve(false); }
+    var ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+    var timer = null;
+    var opts = { method: 'GET', credentials: 'omit' };
+    if (ctrl) { opts.signal = ctrl.signal; }
+    var timeoutPromise = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        if (ctrl) { try { ctrl.abort(); } catch (e) {} }
+        reject(new Error('plugin-state timeout'));
+      }, STATE_TIMEOUT_MS);
+    });
+    var req = fetch(STATE_URL, opts)
+      .then(function (res) { return res.ok ? res.json() : { enabled: false }; })
+      .then(function (data) {
+        return Boolean(data && data.enabled === true && (!data.plugin || data.plugin === PLUGIN_ID));
+      });
+    return Promise.race([req, timeoutPromise])
+      .then(function (ok) { if (timer) { clearTimeout(timer); timer = null; } return ok; })
+      .catch(function () { if (timer) { clearTimeout(timer); timer = null; } return false; });
+  }
+
   function startPolling() {
-    if (pollTimer) { return; }
-    pollTimer = setInterval(function () {
-      if (!document.hidden) { reconcile(); }
-    }, POLL_MS);
+    if (!pollTimer) {
+      pollTimer = setInterval(function () {
+        if (!document.hidden) { reconcile(); }
+      }, POLL_MS);
+    }
+    window.removeEventListener('focus', onForeground);
+    document.removeEventListener('visibilitychange', onForeground);
     window.addEventListener('focus', onForeground);
     document.addEventListener('visibilitychange', onForeground);
   }
@@ -262,6 +231,7 @@
   window.__kpiFullPageClose = closeOverlay;
   window.__kpiFullPageTeardown = teardown;
 
+  window.addEventListener('kpi-left-entry:toggle', onEntryToggle);
   reconcile();
   startPolling();
 })();

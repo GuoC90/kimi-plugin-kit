@@ -1,7 +1,9 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import time
 import tempfile
 import unittest
 
@@ -27,14 +29,17 @@ class HookTestBase(unittest.TestCase):
         self.hook = REPO / "hooks" / "ui_guard.py"
         self.left_template = (REPO / "templates" / "left-entry" / "loader.js").read_text(encoding="utf-8")
 
-    def env(self):
-        return {
+    def env(self, extra=None):
+        e = {
             "KPK_STATE_DIR": str(self.state_dir),
             "KPK_PLUGIN_ROOT": str(self.plugin_root),
         }
+        if extra:
+            e.update(extra)
+        return e
 
-    def call_hook(self, subcmd, payload=None, raw=None):
-        return run_py(self.hook, [subcmd], env_extra=self.env(), stdin_data=payload, raw_stdin=raw)
+    def call_hook(self, subcmd, payload=None, raw=None, env_extra=None):
+        return run_py(self.hook, [subcmd], env_extra=self.env(env_extra), stdin_data=payload, raw_stdin=raw)
 
     def make_plugin(self, name="plug"):
         root = self.tmp / name
@@ -70,7 +75,13 @@ class HookTestBase(unittest.TestCase):
         f = self.state_dir / "audit.jsonl"
         if not f.is_file():
             return []
-        return [json.loads(line) for line in f.read_text(encoding="utf-8").splitlines() if line.strip()]
+        out = []
+        for line in f.read_text(encoding="utf-8").splitlines():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                pass
+        return out
 
 
 class RecordSkillTests(HookTestBase):
@@ -99,6 +110,38 @@ class RecordSkillTests(HookTestBase):
         })
         self.assertEqual(r.returncode, 0)
         self.assertFalse((self.tmp / "evil.json").exists())
+
+    def test_session_end_cleanup_and_stale_pruning(self):
+        self.record_skill("session_end_me")
+        self.assertTrue(self.state_file("session_end_me").is_file())
+        r = self.call_hook("cleanup-session", {"hook_event_name": "SessionEnd", "session_id": "session_end_me"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.state_file("session_end_me").is_file(), "SessionEnd 应删除本会话闸门 1 状态")
+
+        stale = self.state_file("stale_8_days")
+        stale.write_text('{"plugin":"kimi-plugin-kit"}', encoding="utf-8")
+        old_ts = time.time() - 8 * 86400
+        os.utime(str(stale), (old_ts, old_ts))
+        fresh = self.state_file("fresh_now")
+        self.record_skill("fresh_now")
+        self.assertFalse(stale.exists(), "写状态时应顺手清理 7 天以上孤儿状态文件")
+        self.assertTrue(fresh.exists())
+
+    def test_audit_log_rotation_keeps_bounded(self):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        big = self.state_dir / "audit.jsonl"
+        with big.open("wb") as f:
+            chunk = b'{"pad":1}\n' * 600000  # > 5MB
+            f.write(chunk)
+        self.record_skill("rot_sess")
+        root = self.make_plugin("rotp")
+        r = self.call_hook("pretool-edit", {
+            "session_id": "rot_sess", "tool_name": "Write",
+            "tool_input": {"path": str(root / "desktop" / "loader.js"), "content": self.left_template},
+        })
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.state_dir / "audit.1.jsonl").is_file(), "超过 5MB 应轮转为 audit.1.jsonl")
+        self.assertLess(big.stat().st_size, 1024 * 1024)
 
 
 class PreviewParityTests(HookTestBase):
@@ -155,7 +198,7 @@ class PreToolEditGateTests(HookTestBase):
             self.assertEqual(r.returncode, 0, "%s 不应被拦: %s" % (t, r.stderr))
         self.assertEqual(self.audit_lines(), [])
 
-    def test_plugin_context_paths_controlled_and_source_repo_excluded(self):
+    def test_plugin_context_paths_controlled_and_source_repo_not_exempt(self):
         root = self.make_plugin("ctx")
         for rel in ("desktop/loader.js", "web/index.html"):
             r = self.call_hook("pretool-edit", {
@@ -163,21 +206,34 @@ class PreToolEditGateTests(HookTestBase):
                 "tool_input": {"path": rel, "content": "console.log('x');"},
             })
             self.assertEqual(r.returncode, 2, r.stderr)
-            self.assertIn("Skill(skill=", r.stderr)
+            self.assertIn('Skill(skill="%s:' % PLUGIN_ID, r.stderr)
             self.assertIn(PLUGIN_ID, r.stderr)
 
-        # 源仓路径排除（使用环境变量指定的源仓根测试）
+        # kit 自身/源仓不再豁免闸门 2（模板本身也必须符合规范）
         fake_src = self.tmp / "fake-source-repo"
         (fake_src / "templates").mkdir(parents=True)
         src_file = fake_src / "templates" / "sample.js"
         src_file.write_text(self.left_template, encoding="utf-8")
-        env = dict(self.env())
-        env["KPK_SOURCE_REPO_DIR"] = str(fake_src)
-        r = run_py(self.hook, ["pretool-edit"], env_extra=env, stdin_data={
-            "session_id": "s_no_skill", "tool_name": "Edit",
-            "tool_input": {"path": str(src_file), "old_string": "示例面板", "new_string": "坏内容"},
+        env = self.env({"KPK_SOURCE_REPO_DIR": str(fake_src)})
+        r_g1 = run_py(self.hook, ["pretool-edit"], env_extra=env, stdin_data={
+            "session_id": "s_src_check", "tool_name": "Edit",
+            "tool_input": {"path": str(src_file), "old_string": "示例面板", "new_string": "样例面板"},
         })
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r_g1.returncode, 2, "模板文件属于受控 loader，未过闸门 1 时应拦截")
+
+        self.record_skill("s_src_check")
+        r_bad = run_py(self.hook, ["pretool-edit"], env_extra=env, stdin_data={
+            "session_id": "s_src_check", "tool_name": "Edit",
+            "tool_input": {"path": str(src_file), "old_string": 'stroke="currentColor"', "new_string": 'stroke="#24bfa4"'},
+        })
+        self.assertEqual(r_bad.returncode, 2, "源仓模板彩色违规应被闸门 2 拦截")
+        self.assertIn("KPK-SVG-COLOR", r_bad.stderr)
+
+        r_ok = run_py(self.hook, ["pretool-edit"], env_extra=env, stdin_data={
+            "session_id": "s_src_check", "tool_name": "Edit",
+            "tool_input": {"path": str(src_file), "old_string": "示例面板", "new_string": "样例面板"},
+        })
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
 
     def test_explicit_new_and_legacy_marker_controlled(self):
         for marker in ("/* @kpk-ui kind=left-entry */", "/* @kpi-ui kind=left-entry */"):
@@ -189,7 +245,47 @@ class PreToolEditGateTests(HookTestBase):
             })
             self.assertEqual(r.returncode, 2, r.stderr)
 
-    def test_gate2_multi_violations_and_pass_audit(self):
+    def test_markerless_loader_named_file_in_scripts_checked(self):
+        root = self.make_plugin("p_mark")
+        target = root / "scripts" / "left-entry.js"
+        target.parent.mkdir(parents=True)
+        content = self.left_template.replace("@kpk-ui kind=left-entry", "no-marker").replace("aside.side", "aside.sidehost")
+        self.record_skill("s_mark")
+        r = self.call_hook("pretool-edit", {
+            "session_id": "s_mark", "cwd": str(root), "tool_name": "Write",
+            "tool_input": {"path": str(target), "content": content},
+        })
+        self.assertEqual(r.returncode, 2, "文件名含 loader 且无标记时必须由闸门 2 报 KPK-MARKER")
+        self.assertIn("KPK-MARKER", r.stderr)
+
+    def test_backend_script_role_syntax_only_without_gate1(self):
+        root = self.make_plugin("p_backend")
+        srv = root / "scripts" / "host" / "server.mjs"
+        srv.parent.mkdir(parents=True)
+        # 无 Skill 状态也允许写合法后端 .mjs（不弹 loader 规则）
+        good = "import http from 'node:http';\nexport function create() { return http.createServer(); }\n"
+        r = self.call_hook("pretool-edit", {
+            "session_id": "s_back", "cwd": str(root), "tool_name": "Write",
+            "tool_input": {"path": str(srv), "content": good},
+        })
+        self.assertEqual(r.returncode, 0, "后端 .mjs 脚本不应被索要 loader 契约或闸门 1: %s" % r.stderr)
+
+        bad = "import http from 'node:http';\nconst = ;\n"
+        r2 = self.call_hook("pretool-edit", {
+            "session_id": "s_back", "cwd": str(root), "tool_name": "Write",
+            "tool_input": {"path": str(srv), "content": bad},
+        })
+        self.assertEqual(r2.returncode, 2, "后端 .mjs 语法错误应被闸门 2 拦截: %s" % r2.stderr)
+        self.assertIn("KPK-JS-SYNTAX", r2.stderr)
+
+        srv_js = root / "scripts" / "host" / "util.js"
+        r3 = self.call_hook("pretool-edit", {
+            "session_id": "s_back", "cwd": str(root), "tool_name": "Write",
+            "tool_input": {"path": str(srv_js), "content": "export const fn = () => 1;\n"},
+        })
+        self.assertEqual(r3.returncode, 0, "插件内非 loader 命名的普通 .js 工具脚本只做语法检查: %s" % r3.stderr)
+
+    def test_gate2_multi_violations_and_version_tolerant_state_audit(self):
         root = self.make_plugin("p2")
         target = root / "desktop" / "loader.js"
         sid = "session_gate_test"
@@ -205,17 +301,24 @@ class PreToolEditGateTests(HookTestBase):
             self.assertIn(rid, r.stderr)
         self.assertFalse(target.exists())
 
-        wrong_ver_state = self.state_file(sid)
-        obj = json.loads(wrong_ver_state.read_text(encoding="utf-8"))
+        # kit 升级导致状态记录版本与当前版本不同：仍放行（闸门 2 实时用最新规则检查内容）
+        st = self.state_file(sid)
+        obj = json.loads(st.read_text(encoding="utf-8"))
         obj["version"] = "0.0.0-mismatch"
-        wrong_ver_state.write_text(json.dumps(obj), encoding="utf-8")
-        r = self.call_hook("pretool-edit", {
+        st.write_text(json.dumps(obj), encoding="utf-8")
+        r_ver = self.call_hook("pretool-edit", {
             "session_id": sid, "tool_name": "Write",
             "tool_input": {"path": str(target), "content": self.left_template},
         })
-        self.assertEqual(r.returncode, 2)
+        self.assertEqual(r_ver.returncode, 0, "闸门 1 不应与 kit 补丁版本死绑: %s" % r_ver.stderr)
 
-        self.record_skill(sid)
+        # 完全无状态仍拦
+        r_nostate = self.call_hook("pretool-edit", {
+            "session_id": "totally_unknown_sid", "tool_name": "Write",
+            "tool_input": {"path": str(target), "content": self.left_template},
+        })
+        self.assertEqual(r_nostate.returncode, 2)
+
         r = self.call_hook("pretool-edit", {
             "session_id": sid, "tool_name": "Write",
             "tool_input": {"path": str(target), "content": self.left_template},
@@ -225,6 +328,90 @@ class PreToolEditGateTests(HookTestBase):
         lines = self.audit_lines()
         self.assertTrue(lines)
         self.assertEqual(lines[-1]["preview_sha256"], hashlib.sha256(target.read_bytes()).hexdigest())
+
+    def test_style_only_nonblocking_and_exact_exemption_with_audit(self):
+        root = self.make_plugin("p_style")
+        target = root / "desktop" / "loader.js"
+        sid = "s_style"
+        self.record_skill(sid)
+
+        style_only = self.left_template.replace("示例面板", "这是一个超长十二字面板标签")
+        r1 = self.call_hook("pretool-edit", {
+            "session_id": sid, "tool_name": "Write",
+            "tool_input": {"path": str(target), "content": style_only},
+        })
+        self.assertEqual(r1.returncode, 0, "仅 style 级 label 字数提示不应阻断写入: %s" % r1.stderr)
+        lines = self.audit_lines()
+        self.assertTrue(lines and lines[-1].get("style_only"), "style-only 放行应记录 style_only 审计: %s" % lines[-1:])
+
+        # error 级视觉红线（彩色 SVG）默认仍拦截；带精确豁免注释才放行，且审计记录豁免
+        color_bad = self.left_template.replace('stroke="currentColor"', 'stroke="#24bfa4"', 1)
+        r2 = self.call_hook("pretool-edit", {
+            "session_id": sid, "tool_name": "Write",
+            "tool_input": {"path": str(target), "content": color_bad},
+        })
+        self.assertEqual(r2.returncode, 2, "核心单色 SVG 红线未豁免时仍应硬拦")
+
+        r_partial = self.call_hook("pretool-edit", {
+            "session_id": sid, "tool_name": "Write",
+            "tool_input": {"path": str(target), "content": "/* @kpk-style-exempt: KPK-SVG-COLOR 部分豁免 */\n" + color_bad},
+        })
+        self.assertEqual(r_partial.returncode, 2, "只豁免伴随规则之一时其余 error 仍应拦截")
+
+        exempted = (
+            "/* @kpk-style-exempt: KPK-SVG-COLOR 测试业务提示色 */\n"
+            "/* @kpk-style-exempt: KPK-SVG-ICON 配套描边说明 */\n"
+        ) + color_bad
+        r3 = self.call_hook("pretool-edit", {
+            "session_id": sid, "tool_name": "Write",
+            "tool_input": {"path": str(target), "content": exempted},
+        })
+        self.assertEqual(r3.returncode, 0, "精确豁免注释匹配的 error 应由 Hook 放行: %s" % r3.stderr)
+        last = self.audit_lines()[-1]
+        self.assertIn("KPK-SVG-COLOR", last.get("exempted", []), last)
+
+        # check.py 默认严格审计仍报该违规，--respect-exemptions 才过滤
+        target.write_text(exempted, encoding="utf-8")
+        rc_strict = run_py(REPO / "scripts" / "check.py", [str(target)])
+        self.assertEqual(rc_strict.returncode, 1, "check.py 默认必须严格报告已豁免项，防交付假绿")
+        rc_resp = run_py(REPO / "scripts" / "check.py", [str(target), "--respect-exemptions"])
+        self.assertEqual(rc_resp.returncode, 0, rc_resp.stdout)
+
+    def test_check_py_session_id_attestation_unblocks_gate1(self):
+        root = self.make_plugin("p_att")
+        target = root / "desktop" / "loader.js"
+        sid = "session_attest_1"
+        before = self.call_hook("pretool-edit", {
+            "session_id": sid, "tool_name": "Write",
+            "tool_input": {"path": str(target), "content": self.left_template},
+        })
+        self.assertEqual(before.returncode, 2, "自证前未加载 Skill 应拦")
+
+        r_chk = run_py(REPO / "scripts" / "check.py", [
+            str(REPO / "kimi.plugin.json"), "--session-id", sid,
+        ], env_extra=self.env())
+        self.assertEqual(r_chk.returncode, 0, r_chk.stdout + r_chk.stderr)
+        self.assertIn(str(self.state_dir), r_chk.stdout, "自证输出应打印实际状态目录供核对")
+        self.assertTrue(self.state_file(sid).is_file(), "--session-id 应写入闸门 1 状态文件")
+
+        after = self.call_hook("pretool-edit", {
+            "session_id": sid, "tool_name": "Write",
+            "tool_input": {"path": str(target), "content": self.left_template},
+        })
+        self.assertEqual(after.returncode, 0, "自证后 Hook 闸门 1 应通过: %s" % after.stderr)
+
+    def test_state_dir_uses_kimi_code_home_consistently_with_check_py(self):
+        kh = self.tmp / "custom-kimi-home"
+        (kh / "plugins").mkdir(parents=True)
+        env = {"KIMI_CODE_HOME": str(kh), "KPK_PLUGIN_ROOT": str(self.plugin_root), "KPK_STATE_DIR": ""}
+        # KPK_STATE_DIR 空字符串视为未设置
+        sid = "sid_kh_consistency"
+        r_chk = run_py(REPO / "scripts" / "check.py", [
+            str(REPO / "kimi.plugin.json"), "--session-id", sid,
+        ], env_extra=env)
+        self.assertEqual(r_chk.returncode, 0, r_chk.stderr)
+        expected = kh / "kpk-guard-state" / (sid + ".json")
+        self.assertTrue(expected.is_file(), "KIMI_CODE_HOME 设置时 check.py 与 Hook 应共用同一状态目录")
 
     def test_crlf_bypass_closed_and_parity(self):
         root = self.make_plugin("p3")
@@ -270,50 +457,85 @@ class PreToolEditGateTests(HookTestBase):
             self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.audit_lines(), [])
 
+    def test_no_personal_hardcoded_paths_or_project_special_cases(self):
+        txt = self.hook.read_text(encoding="utf-8")
+        for bad in ("TV project", "activation-mint", "kimi-code-monitor", "kimi-plugin-ui"):
+            self.assertNotIn(bad, txt, "ui_guard.py 不应硬编码个人项目特例 %s" % bad)
+
 
 class IndexHtmlScriptGuardTests(HookTestBase):
-    def make_index_html(self):
-        p = self.tmp / "fake-app" / "desktop-dist" / "index.html"
+    def make_index_html(self, sub=None):
+        p = sub or (self.tmp / "Fake.app" / "Contents" / "Resources" / "desktop-dist" / "index.html")
         p.parent.mkdir(parents=True, exist_ok=True)
-        html = '<html><head><script src="/boot.js"></script><script type="module" src="/assets/main.js"></script></head><body><div id="app"></div></body></html>'
+        html = (
+            '<html><head><script src="/boot.js"></script>'
+            '<script type="module" src="/assets/main.js"></script>'
+            '<script src="/tvmint/loader.js?v=oldhash"></script>'
+            "</head><body><div id=\"app\"></div></body></html>"
+        )
         p.write_text(html, encoding="utf-8")
         return p, html
 
     def test_edit_write_add_script_blocked_even_with_skill_state(self):
         p, orig = self.make_index_html()
-        # 无 Skill 状态 Write 新增 script → 拦截
         r = self.call_hook("pretool-edit", {
             "session_id": "s_inj1", "tool_name": "Write",
             "tool_input": {"path": str(p), "content": orig.replace("</head>", '<script src="/evil/loader.js"></script></head>')},
         })
         self.assertEqual(r.returncode, 2, "新增 script 标签应被拦: %s" % r.stderr)
         self.assertIn("desktop-dist/index.html", r.stderr)
+        self.assertIn("路线", r.stderr)
+        self.assertNotIn("入口使用官方 commands 斜杠命令与插件 Hook", r.stderr)
         self.assertEqual(p.read_text(encoding="utf-8"), orig)
 
-        # 有合法 Skill 状态 Edit 新增 script → 同样拦截（不受加载 Skill 豁免）
         sid = "s_inj2"
         self.record_skill(sid)
         r2 = self.call_hook("pretool-edit", {
             "session_id": sid, "tool_name": "Edit",
             "tool_input": {"path": str(p), "old_string": "</head>", "new_string": '<script src="/evil2.js"></script></head>'},
         })
-        self.assertEqual(r2.returncode, 2, "加载 Skill 后也不能手动往 index.html 塞 script")
+        self.assertEqual(r2.returncode, 2)
         self.assertEqual(p.read_text(encoding="utf-8"), orig)
 
-    def test_non_script_edit_or_removal_allowed(self):
+    def test_non_script_edit_removal_and_existing_query_bump_allowed(self):
         p, orig = self.make_index_html()
-        # 非 script 修改无状态直接放行
         r = self.call_hook("pretool-edit", {
             "session_id": "s_ok1", "tool_name": "Edit",
             "tool_input": {"path": str(p), "old_string": '<div id="app">', "new_string": '<div id="app">x'},
         })
         self.assertEqual(r.returncode, 0, r.stderr)
-        # 删除已有 script 标签不被本规则拦截
         r2 = self.call_hook("pretool-edit", {
             "session_id": "s_ok2", "tool_name": "Edit",
             "tool_input": {"path": str(p), "old_string": '<script src="/boot.js"></script>', "new_string": ""},
         })
         self.assertEqual(r2.returncode, 0, r2.stderr)
+
+        # 修改已有标签的 ?v= 哈希或属性（src pathname 不变）不应被当成新增脚本拦截
+        r3 = self.call_hook("pretool-edit", {
+            "session_id": "s_ok3", "tool_name": "Edit",
+            "tool_input": {"path": str(p), "old_string": "/tvmint/loader.js?v=oldhash", "new_string": "/tvmint/loader.js?v=newhash999"},
+        })
+        self.assertEqual(r3.returncode, 0, "已有标签仅改 ?v= 版本参数不应误拦: %s" % r3.stderr)
+        r4 = self.call_hook("pretool-edit", {
+            "session_id": "s_ok4", "tool_name": "Edit",
+            "tool_input": {"path": str(p), "old_string": '<script src="/boot.js">', "new_string": '<script defer src="/boot.js">'},
+        })
+        self.assertEqual(r4.returncode, 0, "已有标签加 defer 属性不应误拦: %s" % r4.stderr)
+
+    def test_real_bundle_scope_and_env_override(self):
+        plain = self.tmp / "plain-fixture" / "desktop-dist" / "index.html"
+        p, orig = self.make_index_html(plain)
+        r = self.call_hook("pretool-edit", {
+            "session_id": "s_fx", "tool_name": "Write",
+            "tool_input": {"path": str(p), "content": orig.replace("</head>", '<script src="/x.js"></script></head>')},
+        })
+        self.assertEqual(r.returncode, 0, "非真实应用包、也未指定环境变量的 fixture 不应触发启动页防呆: %s" % r.stderr)
+
+        r_env = run_py(self.hook, ["pretool-edit"], env_extra=self.env({"KPK_DESKTOP_DIST_DIR": str(plain.parent)}), stdin_data={
+            "session_id": "s_fx2", "tool_name": "Write",
+            "tool_input": {"path": str(p), "content": orig.replace("</head>", '<script src="/x.js"></script></head>')},
+        })
+        self.assertEqual(r_env.returncode, 2, "显式设置 KPK_DESKTOP_DIST_DIR 时应启用该目录启动页防呆")
 
     def test_bash_script_injection_blocked(self):
         p, _ = self.make_index_html()
@@ -327,7 +549,6 @@ class IndexHtmlScriptGuardTests(HookTestBase):
             self.assertEqual(r.returncode, 2, "Bash 直写塞 script 应被拦: %s (%s)" % (cmd, r.stderr))
 
     def test_bash_no_false_positive_on_quoted_python_strings(self):
-        # 普通 Bash 跑 Python 脚本，其字符串里含有路径、<script> 和 > 符号但无 shell 重定向指向 index.html 时不得误拦
         cmd = (
             "python3 -c \"from pathlib import Path; p=Path('/tmp/some/desktop-dist/index.html'); "
             "t='<html><script src=\\\"x\\\"></script></html>'; p.write_text(t if 1>0 else t)\""
@@ -362,6 +583,32 @@ class PreToolBashTests(HookTestBase):
         for cmd in ("npm test", "node scripts/install.mjs", "python3 check.py %s" % loader, "cat %s" % loader, "sed -i 's/a/b/' %s %s" % (root / "o1.js", root / "o2.js")):
             r = self.call_hook("pretool-bash", {"session_id": "sb", "tool_name": "Bash", "tool_input": {"command": cmd}})
             self.assertEqual(r.returncode, 0, "不应误拦 %s: %s" % (cmd, r.stderr))
+
+
+class MarkerRemovalDowngradeTests(HookTestBase):
+    def test_removing_disk_marker_does_not_downgrade_loader_to_script(self):
+        root = self.make_plugin("p_demote")
+        target = root / "scripts" / "foo.js"
+        target.parent.mkdir(parents=True)
+        target.write_text(self.left_template, encoding="utf-8")
+        self.assertIn("@kpk-ui kind=left-entry", target.read_text(encoding="utf-8"))
+
+        no_marker_plain = "const cleanValue = 1;\nconsole.log(cleanValue);\n"
+        # 1) 无 Skill 状态：删除磁盘原标记后仍应被闸门 1 拦截（不能降级成 script 直接放行）
+        r1 = self.call_hook("pretool-edit", {
+            "session_id": "s_demote_no_state", "cwd": str(root), "tool_name": "Write",
+            "tool_input": {"path": str(target), "content": no_marker_plain},
+        })
+        self.assertEqual(r1.returncode, 2, "删除磁盘已有契约标记不得把 loader 降级为 script 跳过闸门 1: %s" % r1.stderr)
+
+        # 2) 有 Skill 状态：预览缺少标记必须被闸门 2 报 KPK-MARKER
+        self.record_skill("s_demote_with_state")
+        r2 = self.call_hook("pretool-edit", {
+            "session_id": "s_demote_with_state", "cwd": str(root), "tool_name": "Write",
+            "tool_input": {"path": str(target), "content": no_marker_plain},
+        })
+        self.assertEqual(r2.returncode, 2, "删除标记后必须报 KPK-MARKER 拦截: %s" % r2.stderr)
+        self.assertIn("KPK-MARKER", r2.stderr)
 
 
 if __name__ == "__main__":

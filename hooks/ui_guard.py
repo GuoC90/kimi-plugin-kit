@@ -15,39 +15,66 @@ if str(SCRIPT_HOME) not in sys.path:
     sys.path.insert(0, str(SCRIPT_HOME))
 
 import ui_contract  # noqa: E402
+import registration_check  # noqa: E402
 
 REPO_OR_PKG_DIR = Path(__file__).resolve().parents[1]
-
-KCM_SRC_FILES = (
-    "src/panel-app.js",
-    "src/panel-app/patch/loader.js",
-    "src/content/widget-structure.js",
-    "src/content/bookmarks.js",
-    "src/content/session-tidy.js",
-    "src/content.js",
-)
+STATE_TTL_SECONDS = 7 * 24 * 3600
+AUDIT_MAX_BYTES = 5 * 1024 * 1024
 
 
 def _is_desktop_index_html(abs_p):
-    return abs_p.name == "index.html" and abs_p.parent.name == "desktop-dist"
+    try:
+        rp = Path(abs_p).resolve()
+    except OSError:
+        rp = Path(abs_p)
+    if rp.name != "index.html" or rp.parent.name != "desktop-dist":
+        return False
+    p2 = rp.parent.parent
+    p3 = p2.parent
+    p4 = p3.parent
+    if p2.name == "Resources" and p3.name == "Contents" and p4.name.endswith(".app"):
+        return True
+    for env_key in ("KPK_DESKTOP_DIST_DIR", "KPK_TEST_DESKTOP_DIST"):
+        val = os.environ.get(env_key)
+        if val and val.strip():
+            try:
+                if rp == (Path(val).expanduser().resolve() / "index.html"):
+                    return True
+            except OSError:
+                pass
+    return False
 
 
-def _script_tag_counter(text):
-    return Counter(re.findall(r"<script\b[^>]*>", text, re.I))
+def _script_src_keys(text):
+    keys = []
+    tags = re.findall(r"<script\b[^>]*>", text or "", re.I)
+    for tag in tags:
+        m = re.search(r"\bsrc\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", tag, re.I)
+        if m:
+            src = m.group(1) if m.group(1) is not None else (m.group(2) if m.group(2) is not None else m.group(3))
+            pathname = (src or "").split("#", 1)[0].split("?", 1)[0]
+            keys.append(("src", pathname))
+        else:
+            keys.append(("inline", tag))
+    return Counter(keys), len(tags)
 
 
 def _index_injection_msg(target_desc):
     return (
         "[kpk] 拦截向桌面启动页 desktop-dist/index.html 手动新增 <script> 标签：" + str(target_desc) + "\n"
-        "原因：硬编码往启动页塞 <script> 属于非官方托管注入，官方「设置 → 插件」开关无法管理它。"
-        "加载了 kimi-plugin-kit Skill 也不允许这样绕过官方插件体系。\n"
-        "正确做法：按 kimi-plugin-kit 第 0 条红线把插件做成 kimi.plugin.json 官方插件包，打包后通过桌面「设置 → 插件 → 自定义」"
-        "（或交互式 TUI /plugins install）官方安装到 managed/<id>，入口使用官方 commands 斜杠命令与插件 Hook/生命周期能力。"
+        "原因：新增启动页脚本标签属于宿主渲染层引导注入，官方「设置 → 插件」开关不会直接管理该标签本身。\n"
+        "请按路线选择合规做法：\n"
+        "- 路线 A（纯官方能力，推荐新建插件）：官方安装到 managed，入口使用官方 commands、MCP/Skill 与内置浏览器打开页面，无需新增 <script>；\n"
+        "- 路线 B（官方托管 + 已授权存量 DOM 增强）：插件本体先官方注册托管，存量历史引导标签仅在用户知情同意后由插件自带维护脚本（默认只读、显式 --apply 写入）维护，loader 须实现 /plugin-state 官方开关生命周期。\n"
+        "注意：Hook 仅防呆拦截 Edit/Write 与简单 shell 直写，不是阻止任意子进程写盘的沙箱；已有标签仅改 ?v= 参数或删除标签不会被本规则误拦。"
     )
 
 
 def _state_dir():
-    return Path(os.environ.get("KPK_STATE_DIR", str(Path.home() / ".kimi-code" / "kpk-guard-state")))
+    raw = os.environ.get("KPK_STATE_DIR")
+    if raw and raw.strip():
+        return Path(raw)
+    return registration_check.resolve_kimi_home() / "kpk-guard-state"
 
 
 def _plugin_root():
@@ -59,9 +86,8 @@ def _plugin_root():
 
 
 def _source_repo_dir():
-    return Path(
-        os.environ.get("KPK_SOURCE_REPO_DIR", str(Path.home() / "codeing" / "kimi-plugin-kit"))
-    ).expanduser()
+    raw = os.environ.get("KPK_SOURCE_REPO_DIR")
+    return Path(raw).expanduser() if raw and raw.strip() else None
 
 
 def _manifest():
@@ -112,7 +138,7 @@ def _skill_call_hint():
     pid = _plugin_id()
     names = sorted(_skill_names())
     short = names[0] if names else pid
-    return "%s:%s" % (pid, short) if pid != short else pid
+    return "%s:%s" % (pid, short)
 
 
 def _safe_sid(raw_sid):
@@ -181,87 +207,51 @@ def _resolve_path(raw_path, payload):
     return p.resolve()
 
 
-def _known_plugin_roots():
-    return [
-        (Path.home() / "codeing" / "TV project" / "kimi-plugins" / "activation-mint").resolve(),
-        (Path.home() / ".kimi-code" / "plugins" / "managed" / "activation-mint").resolve(),
-    ]
-
-
 def _find_plugin_root(abs_p):
-    known = _known_plugin_roots()
-    for kp in known:
-        try:
-            abs_p.relative_to(kp)
-            return kp, True
-        except ValueError:
-            continue
-    cur = abs_p.parent
-    for _ in range(9):
-        if (cur / "kimi.plugin.json").is_file():
-            return cur, False
+    cur = Path(abs_p).resolve().parent
+    for _ in range(10):
+        if (cur / "kimi.plugin.json").is_file() or (cur / ".kimi-plugin" / "plugin.json").is_file():
+            return cur
         if cur.parent == cur:
             break
         cur = cur.parent
-    return None, False
+    return None
 
 
-def is_controlled_target(abs_p, preview, disk_text):
-    try:
-        resolved = Path(abs_p).resolve()
-    except OSError:
-        resolved = Path(abs_p)
-
-    excluded_roots = {
-        REPO_OR_PKG_DIR.resolve(),
-        _plugin_root(),
-        _source_repo_dir().resolve(),
-        (Path.home() / ".kimi-code" / "skills" / "kimi-plugin-ui").resolve(),
-        (Path.home() / ".kimi-code" / "skills" / "kimi-plugin-kit").resolve(),
-    }
-    for er in excluded_roots:
-        try:
-            resolved.relative_to(er)
-            return False
-        except ValueError:
-            continue
+def _controlled_role(abs_p, preview, disk_text):
+    resolved = Path(abs_p).resolve()
+    suffix = resolved.suffix.lower()
+    if suffix not in (".js", ".mjs", ".cjs", ".html", ".css"):
+        return None
 
     preview_s = preview if isinstance(preview, str) else ""
     disk_s = disk_text if isinstance(disk_text, str) else ""
     combined = disk_s + "\n" + preview_s
-    has_explicit = any(k in combined for k in ("@kpk-ui", "@kpi-ui", "kpk-ui:kind", "kpi-ui:kind"))
+    has_explicit = bool(re.search(r"@(?:kpk|kpi)-ui\s+kind=|kpk-ui:kind|kpi-ui:kind", combined))
+    plugin_root = _find_plugin_root(resolved)
 
-    suffix = resolved.suffix.lower()
-    if suffix == ".md":
-        return False
-    if suffix not in (".js", ".html", ".css"):
-        return False
-    if suffix == ".css":
-        return has_explicit
-    if has_explicit:
-        return True
-
-    plugin_root, _ = _find_plugin_root(resolved)
     if plugin_root is not None:
         try:
             rel = resolved.relative_to(plugin_root)
+            if "node_modules" in rel.parts or ".git" in rel.parts:
+                return None
         except ValueError:
-            rel = None
-        if rel is not None:
-            parts = rel.parts
-            if parts and parts[0] == "desktop" and suffix == ".js" and "node_modules" not in parts:
-                return True
-            if parts and parts[0] == "web" and resolved.name == "index.html":
-                return True
-        if "aside.side" in combined or ("session-info" in combined and "sit-link" in combined):
-            return True
+            pass
 
-    norm = resolved.as_posix()
-    if "kimi-code-monitor-gc/src/" in norm:
-        for kcm_rel in KCM_SRC_FILES:
-            if norm.endswith("/" + kcm_rel):
-                return True
-    return False
+    if not has_explicit and plugin_root is None:
+        return None
+    if suffix == ".css" and not has_explicit:
+        return None
+
+    role = ui_contract.classify_file(resolved, preview_s, plugin_root=plugin_root, explicit=False)
+    # 磁盘或预览任一方带契约标记时保持受控 loader/css 角色，禁止通过删除预览里的标记降级成 script/plain-css 逃逸闸门 2
+    if has_explicit and role in ("script", "plain-css"):
+        role = "loader" if suffix in (".js", ".mjs", ".cjs") else "css"
+    return role
+
+
+def is_controlled_target(abs_p, preview, disk_text):
+    return _controlled_role(abs_p, preview, disk_text) is not None
 
 
 def _read_state(session_id):
@@ -272,41 +262,89 @@ def _read_state(session_id):
         return None
 
 
+def _prune_stale_states(state_dir):
+    cutoff = time.time() - STATE_TTL_SECONDS
+    try:
+        entries = list(state_dir.glob("*.json"))
+    except OSError:
+        return
+    for fp in entries:
+        try:
+            if fp.is_file() and fp.stat().st_mtime < cutoff:
+                fp.unlink()
+        except OSError:
+            pass
+
+
+def record_session_attestation(session_id, source="check.py"):
+    raw_sid = str(session_id or "").strip()
+    if not raw_sid:
+        raise ValueError("session_id 不能为空")
+    state_dir = _state_dir()
+    state_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(str(state_dir), 0o700)
+    except OSError:
+        pass
+    _prune_stale_states(state_dir)
+    pid = _plugin_id()
+    state_obj = {
+        "skill": pid,
+        "plugin": pid,
+        "version": _current_version(),
+        "session_id": raw_sid,
+        "source": source,
+        "ts": time.time(),
+    }
+    target = state_dir / (_safe_sid(raw_sid) + ".json")
+    tmp = state_dir / (".state-%s-%d.tmp" % (_safe_sid(raw_sid), os.getpid()))
+    tmp.write_text(json.dumps(state_obj, ensure_ascii=False), encoding="utf-8")
+    os.replace(str(tmp), str(target))
+    return target
+
+
 def _gate1(session_id, target_desc):
-    installed_v = _current_version()
     pid = _plugin_id()
     state = _read_state(session_id)
-    state_pid = (state.get("plugin") or state.get("skill")) if isinstance(state, dict) else None
-    ok = bool(
-        installed_v and state and isinstance(state, dict)
-        and state_pid == pid
-        and state.get("version") == installed_v
-    )
+    ok = False
+    if isinstance(state, dict):
+        state_pid = state.get("plugin") or state.get("skill")
+        ok = state_pid == pid
     if ok:
         return True, ""
     lines = [
-        "[kpk 闸门 1] 拦截：当前会话尚未成功加载本插件规范 Skill，或加载时版本与当前插件版本不一致。",
-        "请先调用 Skill(skill=\"%s\") 成功加载本插件规范，再重新执行本次写入。" % _skill_call_hint(),
+        "[kpk 闸门 1] 拦截：当前会话尚未记录加载本插件规范 Skill（或状态已被 SessionEnd 清理）。",
+        "请先调用 Skill(skill=\"%s\") 成功加载本插件规范（若当前 Skill 列表显示不同名称，以列表全名为准）后重试。" % _skill_call_hint(),
+        "若上下文已包含本规范全文（如刚经斜杠/提及加载），可运行以下命令自证后重试：",
+        "python3 \"%s\" \"%s\" --session-id \"<你的session_id>\"" % (_plugin_root() / "scripts" / "check.py", str(target_desc)),
         "插件: %s；目标: %s" % (pid, target_desc),
-        "当前插件版本: %s；本会话记录状态版本: %s" % (installed_v, (state or {}).get("version") if isinstance(state, dict) else "无"),
+        "当前插件版本: %s；本会话记录状态版本: %s" % (_current_version(), (state or {}).get("version") if isinstance(state, dict) else "无"),
     ]
     try:
-        src_manifest = _source_repo_dir() / "kimi.plugin.json"
-        if src_manifest.is_file():
-            src_v = json.loads(src_manifest.read_text(encoding="utf-8")).get("version")
-            if installed_v and src_v and src_v != installed_v:
-                lines.append(
-                    "检测到源仓版本 (%s) 与当前运行插件版本 (%s) 不一致，请先重新打包并通过官方「设置 → 插件」更新安装，再重新加载 Skill。"
-                    % (src_v, installed_v)
-                )
+        srepo = _source_repo_dir()
+        if srepo is not None:
+            src_manifest = srepo / "kimi.plugin.json"
+            if src_manifest.is_file():
+                src_v = json.loads(src_manifest.read_text(encoding="utf-8")).get("version")
+                installed_v = _current_version()
+                if installed_v and src_v and src_v != installed_v:
+                    lines.append(
+                        "提示：源仓版本 (%s) 与当前运行插件版本 (%s) 不一致，正式交付前请打包并通过官方通道更新安装。" % (src_v, installed_v)
+                    )
     except (OSError, ValueError):
         pass
     return False, "\n".join(lines)
 
 
-def _append_audit(session_id, abs_p, action, preview):
+def _append_audit(session_id, abs_p, action, preview, style_only=False, exempted=None):
     state_dir = _state_dir()
     state_dir.mkdir(parents=True, exist_ok=True)
+    audit_path = state_dir / "audit.jsonl"
+    try:
+        if audit_path.is_file() and audit_path.stat().st_size > AUDIT_MAX_BYTES:
+            os.replace(str(audit_path), str(state_dir / "audit.1.jsonl"))
+    except OSError:
+        pass
     rec = {
         "session_id": str(session_id or ""),
         "path": str(Path(abs_p).resolve()),
@@ -314,8 +352,12 @@ def _append_audit(session_id, abs_p, action, preview):
         "preview_sha256": hashlib.sha256(preview.encode("utf-8")).hexdigest(),
         "ts": time.time(),
     }
+    if style_only:
+        rec["style_only"] = True
+    if exempted:
+        rec["exempted"] = sorted(set(exempted))
     line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
-    fd = os.open(str(state_dir / "audit.jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    fd = os.open(str(audit_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         os.write(fd, line)
     finally:
@@ -358,23 +400,27 @@ def cmd_record_skill(payload):
     elif not isinstance(tr, dict):
         return 0
 
-    version = _current_version()
-    if not version:
+    if not payload.get("session_id"):
+        return 0
+    if not _current_version():
+        return 0
+    record_session_attestation(payload.get("session_id"), source="skill-tool")
+    return 0
+
+
+def cmd_cleanup_session(payload):
+    if not isinstance(payload, dict):
         return 0
     state_dir = _state_dir()
-    state_dir.mkdir(parents=True, exist_ok=True)
-    pid = _plugin_id()
-    state_obj = {
-        "skill": pid,
-        "plugin": pid,
-        "version": version,
-        "session_id": str(payload.get("session_id") or ""),
-        "ts": time.time(),
-    }
-    target = state_dir / (_safe_sid(payload.get("session_id")) + ".json")
-    tmp = state_dir / (".state-%s-%d.tmp" % (_safe_sid(payload.get("session_id")), os.getpid()))
-    tmp.write_text(json.dumps(state_obj, ensure_ascii=False), encoding="utf-8")
-    os.replace(str(tmp), str(target))
+    sid = payload.get("session_id")
+    if sid:
+        sf = state_dir / (_safe_sid(sid) + ".json")
+        try:
+            if sf.is_file():
+                sf.unlink()
+        except OSError:
+            pass
+    _prune_stale_states(state_dir)
     return 0
 
 
@@ -405,29 +451,51 @@ def cmd_pretool_edit(payload):
         action = "Edit"
 
     if _is_desktop_index_html(abs_p):
-        added_tags = _script_tag_counter(preview) - _script_tag_counter(disk_text or "")
-        if added_tags:
+        old_keys, old_n = _script_src_keys(disk_text or "")
+        new_keys, new_n = _script_src_keys(preview)
+        added = sum((new_keys - old_keys).values())
+        if added or new_n > old_n:
             sys.stderr.write(_index_injection_msg(str(abs_p)) + "\n")
             return 2
 
-    if not is_controlled_target(abs_p, preview, disk_text):
+    role = _controlled_role(abs_p, preview, disk_text)
+    if role is None:
         return 0
 
     session_id = payload.get("session_id")
-    g1_ok, g1_msg = _gate1(session_id, str(abs_p))
-    if not g1_ok:
-        sys.stderr.write(g1_msg + "\n")
-        return 2
+    if role != "script":
+        g1_ok, g1_msg = _gate1(session_id, str(abs_p))
+        if not g1_ok:
+            sys.stderr.write(g1_msg + "\n")
+            return 2
 
-    findings = ui_contract.check_text(preview, path=str(abs_p))
-    if abs_p.suffix.lower() == ".js":
-        findings = findings + ui_contract.check_js_syntax(preview, path=str(abs_p))
-    if findings:
+    if role == "loader":
+        findings = ui_contract.check_text(preview, path=str(abs_p)) + ui_contract.check_js_syntax(preview, path=str(abs_p))
+    elif role == "page":
+        findings = ui_contract.check_html(preview, path=str(abs_p))
+    elif role == "script":
+        findings = ui_contract.check_js_syntax(preview, path=str(abs_p))
+    else:
+        findings = ui_contract.check_text(preview, path=str(abs_p))
+
+    exempt_set = ui_contract.extract_style_exemptions(preview)
+    blocking = []
+    style_items = []
+    exempted = []
+    for f in findings:
+        if f.get("level", "error") == "style":
+            style_items.append(f)
+        elif f["rule_id"] in exempt_set:
+            exempted.append(f["rule_id"])
+        else:
+            blocking.append(f)
+
+    if blocking:
         out = [
-            "[kpk 闸门 2] 拦截：写入后的完整内容违反 kimi-plugin-kit 契约（共 %d 项，已全部列出，磁盘未改动）：" % len(findings),
+            "[kpk 闸门 2] 拦截：写入后的完整内容违反 kimi-plugin-kit 契约（共 %d 项 error，已全部列出，磁盘未改动）：" % len(blocking),
             "目标文件: %s" % abs_p,
         ]
-        for i, f in enumerate(findings, 1):
+        for i, f in enumerate(blocking, 1):
             out.append("  %d. [%s] %s" % (i, f["rule_id"], f["message"]))
             out.append("     修法: %s" % f["fix"])
         out.append("规范参考: %s" % (_plugin_root() / "references" / "visual-spec.md"))
@@ -435,7 +503,7 @@ def cmd_pretool_edit(payload):
         sys.stderr.write("\n".join(out) + "\n")
         return 2
 
-    _append_audit(session_id, abs_p, action, preview)
+    _append_audit(session_id, abs_p, action, preview, style_only=bool(style_items), exempted=exempted)
     return 0
 
 
@@ -444,19 +512,19 @@ def _is_loader_target(raw_target, cwd_str):
     if not t:
         return False
     norm = t.replace("\\", "/")
-    if re.search(r"(?:^|/)desktop/loader[^/]*\.js$", norm):
+    if re.search(r"(?:^|/)desktop/[^/]*loader[^/]*\.js$", norm):
         return True
     p = Path(t)
     if not p.is_absolute():
         p = Path(cwd_str) / p
     try:
-        if p.is_file():
-            head = p.open("rb").read(4096).decode("utf-8", errors="ignore")
-            if "@kpk-ui" in head or "@kpi-ui" in head:
-                return True
+        rp = p.resolve()
+        disk_text = _read_disk_text(rp)
+        if disk_text is None and rp.exists():
+            return False
+        return _controlled_role(rp, disk_text or "", disk_text) == "loader"
     except OSError:
-        pass
-    return False
+        return False
 
 
 def _is_index_html_target(raw_target, cwd_str):
@@ -583,6 +651,7 @@ def main(argv=None):
         return 0
     handlers = {
         "record-skill": cmd_record_skill,
+        "cleanup-session": cmd_cleanup_session,
         "pretool-edit": cmd_pretool_edit,
         "pretool-bash": cmd_pretool_bash,
     }

@@ -1,7 +1,7 @@
 {
   "displayName": "示例插件",
   "shortDescription": "遵循 kimi-plugin-kit 工程规范的示例插件",
-  "longDescription": "演示官方 kimi.plugin.json 注册、设置页可见与启停、manifest hooks、官方斜杠命令与多语言配置。",
+  "longDescription": "演示官方 kimi.plugin.json 注册、设置页可见与启停、manifest hooks、官方斜杠命令、Skill 和多语言配置。",
   "developerName": "your-name",
   "skillOverrides": {
     "example-plugin-kit": {

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """kimi-plugin-kit 静态契约校验器（纯 Python 标准库，兼容 Python 3.9）。"""
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
 from urllib.parse import urlparse
 
 KINDS = ("left-entry", "right-entry", "session-info-entry", "side-widget", "full-page")
@@ -73,7 +73,7 @@ TEMPLATE_HINTS = {
 
 
 def find_node():
-    env_node = os.environ.get("KPK_NODE_BIN") or os.environ.get("KPK_NODE_BIN")
+    env_node = os.environ.get("KPK_NODE_BIN")
     if env_node and Path(env_node).is_file():
         return env_node
     which = shutil.which("node")
@@ -85,42 +85,170 @@ def find_node():
     return None
 
 
-def check_js_syntax(text, path=None):
+def _find_js_runtime():
     node = find_node()
-    if not node:
-        return []
-    fd, tmp = tempfile.mkstemp(suffix=".js", prefix="kpi-jscheck-")
+    if node:
+        return node, {}
+    if os.environ.get("KPK_NO_ELECTRON_FALLBACK") == "1":
+        return None, {}
+    candidates = []
+    custom = os.environ.get("KPK_ELECTRON_BIN")
+    if custom:
+        candidates.append(Path(custom))
+    candidates.extend([
+        Path("/Applications/Kimi Code.app/Contents/MacOS/Kimi Code"),
+        Path.home() / "Applications" / "Kimi Code.app" / "Contents" / "MacOS" / "Kimi Code",
+    ])
+    for c in candidates:
+        try:
+            if c.is_file():
+                return str(c), {"ELECTRON_RUN_AS_NODE": "1"}
+        except OSError:
+            continue
+    return None, {}
+
+
+_JS_SYNTAX_CACHE = {}
+
+
+def _run_node_check_stdin(rt, env_extra, text, module_mode):
+    args = [rt]
+    if module_mode:
+        args.append("--input-type=module")
+    args.extend(["--check", "-"])
+    env = os.environ.copy()
+    env.update(env_extra)
+    r = subprocess.run(args, input=text.encode("utf-8"), capture_output=True, timeout=10, env=env)
+    if r.returncode == 0:
+        return True, ""
+    err = (r.stderr or b"").decode("utf-8", errors="replace")
+    err = err.replace("[stdin]", Path("input.js").name).strip()
+    lines = [ln for ln in err.splitlines() if ln.strip() and not ln.strip().startswith(("at ", "Node.js ", "import "))]
+    msg = " ".join(" ".join(lines).split())
+    if len(msg) > 500:
+        msg = msg[:500] + "..."
+    return False, msg or ("exit code %d" % r.returncode)
+
+
+def check_js_syntax(text, path=None):
+    if os.environ.get("KPK_ALLOW_NO_NODE") == "1":
+        rt_probe, _ = _find_js_runtime()
+        if not rt_probe:
+            return []
+    rt, env_extra = _find_js_runtime()
+    if not rt:
+        return [_finding(
+            "KPK-JS-RUNTIME",
+            "未找到可用的 Node 或客户端 Electron 运行时，无法执行 JS 语法检查（禁止静默跳过冒充通过）",
+            "安装/配置 node 到 PATH，或用 KPK_NODE_BIN 指定 node 路径；仅在不需 JS 检查的特殊环境可显式设 KPK_ALLOW_NO_NODE=1 跳过。",
+            level="error",
+        )]
+    sfx = Path(path or "").suffix.lower()
+    cache_key = (hashlib.sha256(text.encode("utf-8")).hexdigest(), sfx, rt)
+    if cache_key in _JS_SYNTAX_CACHE:
+        return list(_JS_SYNTAX_CACHE[cache_key])
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        r = subprocess.run([node, "--check", tmp], capture_output=True, text=True, timeout=10)
-        if r.returncode != 0:
-            msg = (r.stderr or "").replace(tmp, Path(path).name if path else "input.js").strip()
-            msg = " ".join(msg.split())[:600]
-            return [{
-                "rule_id": "KPK-JS-SYNTAX",
-                "message": "JavaScript 语法检查未通过（node --check）: %s" % msg,
-                "fix": "修复未闭合的括号/引号/模板字符串或语法错误后，重新运行 scripts/check.py 复检。",
-            }]
+        if sfx == ".cjs":
+            ok, msg = _run_node_check_stdin(rt, env_extra, text, False)
+        elif sfx == ".mjs":
+            ok, msg = _run_node_check_stdin(rt, env_extra, text, True)
+        else:
+            ok, msg = _run_node_check_stdin(rt, env_extra, text, False)
+            if not ok:
+                ok2, msg2 = _run_node_check_stdin(rt, env_extra, text, True)
+                if ok2:
+                    ok = True
+        out = [] if ok else [_finding(
+            "KPK-JS-SYNTAX",
+            "JavaScript 语法检查未通过（node --check stdin）: %s" % msg,
+            "修复未闭合的括号/引号/模板字符串或语法错误后，重新运行 scripts/check.py 复检。",
+            level="error",
+        )]
     except Exception as exc:
-        return [{
-            "rule_id": "KPK-JS-SYNTAX",
-            "message": "执行 node --check 异常: %s" % exc,
-            "fix": "确认本机 Node 可用（或用 KPK_NODE_BIN 指定 node 路径）后重试。",
-        }]
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-    return []
+        out = [_finding(
+            "KPK-JS-SYNTAX",
+            "执行 JS 语法检查异常: %s" % exc,
+            "确认本机 Node 或客户端运行时可用（或用 KPK_NODE_BIN 指定 node 路径）后重试。",
+            level="error",
+        )]
+    if len(_JS_SYNTAX_CACHE) > 512:
+        _JS_SYNTAX_CACHE.clear()
+    _JS_SYNTAX_CACHE[cache_key] = out
+    return list(out)
 
 
-def _finding(rule_id, message, fix, kind=None):
+def extract_style_exemptions(text):
+    if not isinstance(text, str):
+        return set()
+    return set(re.findall(r"@kpk-style-exempt\s*:\s*(KPK-[A-Z0-9]+(?:-[A-Z0-9]+)*)", text))
+
+
+def classify_file(path, text, plugin_root=None, explicit=False):
+    """文件角色：manifest | loader | page | script | css。"""
+    p = Path(str(path))
+    name = p.name
+    suffix = p.suffix.lower()
+    if name == "kimi.plugin.json" or (name == "plugin.json" and p.parent.name == ".kimi-plugin"):
+        return "manifest"
+    if suffix == ".css":
+        if explicit or detect_kind(text if isinstance(text, str) else "", "css")[1]:
+            return "css"
+        return "plain-css"
+    if suffix == ".html":
+        return "page"
+    text_s = text if isinstance(text, str) else ""
+    if suffix in (".js", ".mjs", ".cjs"):
+        if detect_kind(text_s, "js")[1]:
+            return "loader"
+        if suffix in (".js", ".mjs"):
+            parts = p.parts
+            rel_parts = parts
+            if plugin_root is not None:
+                try:
+                    rel_parts = p.resolve().relative_to(Path(plugin_root).resolve()).parts
+                except (ValueError, OSError):
+                    rel_parts = parts
+            if "node_modules" not in rel_parts and ".git" not in rel_parts:
+                if rel_parts and rel_parts[0] == "desktop":
+                    return "loader"
+                stem = p.stem.lower()
+                if "loader" in stem or "loader" in [x.lower() for x in rel_parts[:-1]]:
+                    return "loader"
+                if stem in ("left-entry", "right-entry", "session-info-entry", "side-widget", "full-page"):
+                    return "loader"
+        if explicit and suffix == ".js":
+            return "loader"
+        return "script"
+    return "script"
+
+
+def check_html(text, path=None):
+    """HTML 页面检查：有 full-page kind 标记按 full-page 契约；普通 Web 页查 viewport/title 与通用 CSS。"""
+    kind, has_marker = detect_kind(text, "html")
+    if has_marker and kind == "full-page":
+        return check_text(text, path=path, file_type="html")
+    findings = []
+    rules = _parse_css_rules(_extract_css_chunks(text, "html"))
+    _check_svg(text, kind if kind in KINDS else None, findings)
+    _check_generic_decls(rules, kind if kind in KINDS else None, findings)
+    metas = [_parse_attrs(m.group(0)) for m in re.finditer(r"<meta\b[^>]*>", text, re.I)]
+    title_m = re.search(r"<title>(.*?)</title\s*>", text, re.S | re.I)
+    title_txt = re.sub(r"\s+", " ", title_m.group(1)).strip() if title_m else ""
+    issues = []
+    if not any(m.get("name", "").lower() == "viewport" and m.get("content", "").strip() for m in metas):
+        issues.append('缺少非空 content 的 <meta name="viewport">')
+    if not title_txt:
+        issues.append("<title> 必须非空")
+    if issues:
+        findings.append(_finding("KPK-PAGE-HTML", "Web 页面 HTML 基础信息不完整: " + "; ".join(issues), "补齐 viewport meta 与非空 <title>。", level="error"))
+    return findings
+
+
+def _finding(rule_id, message, fix, kind=None, level="error"):
     hint = TEMPLATE_HINTS.get(kind or "", "templates/")
     return {
         "rule_id": rule_id,
+        "level": level,
         "message": message,
         "fix": "%s（参考模板：%s）" % (fix, hint),
     }
@@ -323,7 +451,8 @@ def _check_svg(text, kind, findings):
         attrs = _parse_attrs(root_tag)
         for dim in ("width", "height"):
             dv = attrs.get(dim, "")
-            if dv not in ("16", "14", "16px", "14px", "var(--p-ic-md)", "var(--p-ic-sm)"):
+            dynamic_dim = any(tok in dv for tok in ("+", "${", "'", '"'))
+            if not dynamic_dim and dv not in ("16", "14", "16px", "14px", "var(--p-ic-md)", "var(--p-ic-sm)"):
                 findings.append(_finding(
                     "KPK-SVG-ICON",
                     "SVG 根标签 %s 属性=%r 不在 14/16px（或 --p-ic-md/--p-ic-sm）规范内" % (dim, dv),
@@ -409,14 +538,21 @@ def _check_left_entry(text, rules, kind, findings):
     for lt in label_texts:
         if not lt:
             struct_ok = False
-        elif re.fullmatch(r"[一-鿿]+", lt) and not (2 <= len(lt) <= 6):
-            struct_ok = False
     if not struct_ok:
         findings.append(_finding(
             "KPK-LEFT-STRUCT",
-            "left-entry 挂载锚点或按钮结构不合规（需挂 aside.side 内、button.search 后或 .side-footer 前固定锚点；<button type=\"button\"> + 线性 SVG + label span；静态中文标签 2–6 字）",
-            "使用 button.search 之后或 .side-footer 之前的挂载位置，按钮 class 形如 <ns>-side-entry 配 type=\"button\"，文字 span 2–6 个汉字且非空。",
+            "left-entry 挂载锚点或按钮结构不合规（需挂 aside.side 内、button.search 后或 .side-footer 前固定锚点；<button type=\"button\"> + 线性 SVG + 非空 label span）",
+            "使用 button.search 之后或 .side-footer 之前的挂载位置，按钮 class 形如 <ns>-side-entry 配 type=\"button\"，文字 span 非空。",
             kind,
+        ))
+    long_labels = [lt for lt in label_texts if re.fullmatch(r"[一-鿿]+", lt) and not (2 <= len(lt) <= 6)]
+    if long_labels:
+        findings.append(_finding(
+            "KPK-STYLE-LABEL",
+            "left-entry 中文 label 建议 2–6 字（当前 %d 字：%s），避免侧栏过宽或省略过短" % (len(long_labels[0]), long_labels[0]),
+            "非业务强约束时精简为 2–6 个汉字；若为固定业务名称可保留或用精确豁免注释说明。",
+            kind,
+            level="style",
         ))
 
     base_pred = _single_class_pred("side-entry")
@@ -635,30 +771,34 @@ def _check_full_page(text, rules, file_type, kind, findings):
         metas = [_parse_attrs(m.group(0)) for m in re.finditer(r"<meta\b[^>]*>", text, re.I)]
         title_m = re.search(r"<title>(.*?)</title\s*>", text, re.S | re.I)
         title_txt = re.sub(r"\s+", " ", title_m.group(1)).strip() if title_m else ""
-        issues = []
+        meta_issues = []
         if not any(m.get("name", "").lower() == "viewport" and m.get("content", "").strip() for m in metas):
-            issues.append("缺少非空 content 的 <meta name=\"viewport\">")
-        if not any(m.get("name", "").lower() == "color-scheme" and m.get("content", "").strip() == "light dark" for m in metas):
-            issues.append('缺少 <meta name="color-scheme" content="light dark">')
+            meta_issues.append('缺少非空 content 的 <meta name="viewport">')
         if not title_txt:
-            issues.append("<title> 必须非空且与入口名称一致")
+            meta_issues.append("<title> 必须非空且与入口名称一致")
         if not any(m.get("name", "").lower() in ("kpk-ui:kind", "kpi-ui:kind") and m.get("content") == "full-page" for m in metas):
-            issues.append('<meta name="kpk-ui:kind" content="full-page"> 不正确')
-        if "tokens-bridge.css" not in text:
-            issues.append("未引入官方桥接样式 tokens-bridge.css")
+            meta_issues.append('<meta name="kpk-ui:kind" content="full-page"> 不正确')
+        if meta_issues:
+            findings.append(_finding("KPK-PAGE-HTML", "full-page HTML 基础 meta 不合规: " + "; ".join(meta_issues),
+                                     "补齐 viewport、非空 <title> 与 <meta name=\"kpk-ui:kind\" content=\"full-page\">。", kind, level="error"))
 
+        style_issues = []
+        if not any(m.get("name", "").lower() == "color-scheme" and m.get("content", "").strip() == "light dark" for m in metas):
+            style_issues.append('建议 <meta name="color-scheme" content="light dark">')
+        if "tokens-bridge.css" not in text:
+            style_issues.append("宿主 overlay iframe 页面建议引入官方桥接样式 tokens-bridge.css")
         media_ms = re.findall(r"@media[^{]*max-width\s*:\s*(\d+(?:\.\d+)?)px", text)
         narrow_ok = any(float(v) <= 560.0 for v in media_ms)
         if not narrow_ok:
-            issues.append("缺少 @media (max-width: 560px)（或更窄断点）的窄宽单列自适应规则")
+            style_issues.append("建议补 @media (max-width: 560px)（或更窄断点）窄宽单列规则")
         for minw in re.findall(r"min-width\s*:\s*(\d+)px", text):
             if int(minw) > 560:
-                issues.append("存在大于 560px 的固定 min-width:%spx，会导致右侧窄面板横向溢出" % minw)
+                style_issues.append("存在大于 560px 的固定 min-width:%spx，窄面板下可能横向溢出" % minw)
         if "min-width:0" not in re.sub(r"\s+", "", text):
-            issues.append("容器缺少 min-width:0 收缩约束")
-        if issues:
-            findings.append(_finding("KPK-PAGE-HTML", "web/ 整页 HTML 不合规: " + "; ".join(issues),
-                                     "按 templates/full-page/web/index.html 补齐 meta/title/tokens-bridge.css 与 max-width<=560px 窄宽单列样式。", kind))
+            style_issues.append("建议容器补 min-width:0 收缩约束")
+        if style_issues:
+            findings.append(_finding("KPK-PAGE-STYLE", "full-page Web 页面视觉/桥接建议项: " + "; ".join(style_issues),
+                                     "若页面仅嵌入宿主 overlay 使用，建议按 templates/full-page/web/index.html 补桥接与窄宽保护；若同时直接在内置浏览器打开可保留现状。", kind, level="style"))
         return
 
     issues = []
@@ -668,28 +808,35 @@ def _check_full_page(text, rules, file_type, kind, findings):
     aria_vals += re.findall(r"aria-label\s*=\s*'([^']*)'", text)
     if not any(v.strip() for v in aria_vals):
         issues.append("overlay 缺少非空 aria-label")
-    if "getSidebarRight" not in text:
-        issues.append("缺少 getSidebarRight 侧栏宽度偏移 helper")
+    if "getSidebarRight" not in text or "style.left" not in text:
+        issues.append("缺少 getSidebarRight 左栏右缘偏移并赋值 style.left（左侧栏固定露出，overlay 从侧栏右缘铺起）")
     if not any(p == "background" and v == "var(--color-bg)" for s, d in rules for p, v in d):
         issues.append("overlay 背景未使用 var(--color-bg)")
-    for s in ("在独立窗口打开", "返回对话"):
-        if s not in text:
-            issues.append("顶栏缺少「%s」按钮" % s)
-    btn_pred = lambda sel: ("-btn" in sel or "overlay-btn" in sel or "-button" in sel) and ":" not in sel
-    has_btn_height = _has_decl(rules, btn_pred, "height", allowed={"28px", "30px", "32px"}) or \
-        _has_decl(rules, btn_pred, "min-height", allowed={"28px", "30px", "32px"})
-    if not has_btn_height:
-        issues.append("顶栏按钮高度未使用 28–32px")
-    if not _has_decl(rules, btn_pred, "border-radius", allowed={"var(--radius-md)"}):
-        issues.append("顶栏按钮 border-radius 应使用 var(--radius-md)")
+    for bad in ("overlay-header", "overlay-title", "overlay-status", "返回对话", "在独立窗口打开"):
+        if bad in text:
+            issues.append("full-page 契约不留顶部栏，检测到顶栏类名/按钮文案 %r（请改由左栏入口点击 toggle 或 Esc 进出）" % bad)
+    root_pred = lambda s: ("overlay" in s) and not any(t in s for t in ("body", "header", "btn", "button", "iframe", "title", "status", ":"))
+    for prop, allowed, label in (
+        ("position", {"fixed"}, "position: fixed"),
+        ("top", {"0", "0px"}, "top: 0"),
+        ("right", {"0", "0px"}, "right: 0"),
+        ("bottom", {"0", "0px"}, "bottom: 0"),
+    ):
+        if not _has_decl(rules, root_pred, prop, allowed=allowed):
+            issues.append("overlay 根容器未声明 %s（须占满左栏右侧空间）" % label)
+    body_pred = lambda s: "overlay" in s and "body" in s and ":" not in s
+    if not _has_decl(rules, body_pred, "flex", allowed={"1"}):
+        issues.append("overlay 主体容器（overlay-body）未声明 flex: 1 占满高度")
+    if not _has_decl(rules, body_pred, "min-height", allowed={"0", "0px"}):
+        issues.append("overlay 主体容器（overlay-body）未声明 min-height: 0")
     if "keydown" not in text or "'Escape'" not in text and '"Escape"' not in text:
-        issues.append("缺少 Escape 键返回监听（keydown + Escape）")
+        issues.append("缺少 Escape 键退出监听（keydown + Escape）")
     z_ok = any(p == "z-index" and v.startswith("var(") for s, d in rules for p, v in d)
     if not z_ok:
         issues.append("overlay z-index 未通过 CSS 变量统一管理")
     if issues:
         findings.append(_finding("KPK-PAGE-OVERLAY", "full-page 宿主 overlay 骨架不合规: " + "; ".join(issues),
-                                 "按 templates/full-page/loader.js 补齐 role/aria-label/getSidebarRight/背景/顶栏按钮/Escape 返回/z-index 变量。", kind))
+                                 "按 templates/full-page/loader.js 补齐无顶栏 overlay（position:fixed; top/right/bottom:0，getSidebarRight 赋 style.left，body flex:1 min-height:0，role/aria-label，Escape 退出，z-index 变量）；进出由左栏入口 toggle 或 Esc 完成。", kind))
 
     iframe_count = len(re.findall(r"createElement\(\s*['\"]iframe['\"]\s*\)", text))
     if iframe_count != 1 or ".style.display" not in text:
@@ -716,6 +863,7 @@ def check_text(text, path=None, file_type=None):
     if not isinstance(text, str):
         return [{
             "rule_id": "KPK-MARKER",
+            "level": "error",
             "message": "输入内容不是字符串",
             "fix": "传入 UTF-8 文本内容。",
         }]
@@ -725,7 +873,7 @@ def check_text(text, path=None, file_type=None):
             file_type = "html"
         elif pstr.endswith(".css"):
             file_type = "css"
-        elif pstr.endswith(".js"):
+        elif pstr.endswith((".js", ".mjs", ".cjs")):
             file_type = "js"
         else:
             file_type = "html" if ("<meta" in text and "@kpi-ui kind=" not in text) else "js"
@@ -771,11 +919,16 @@ def check_text(text, path=None, file_type=None):
                 kind if kind_valid else None,
             ))
         _check_lifecycle(text, kind if kind_valid else None, findings)
-        if not re.search(r"addEventListener\(\s*['\"]click['\"]", text) and ".onclick" not in text:
+        has_click_binding = bool(re.search(r"addEventListener\(\s*['\"]click['\"]", text)) or ".onclick" in text
+        if kind_valid and kind == "full-page":
+            has_click_binding = has_click_binding or bool(
+                re.search(r"addEventListener\(\s*['\"]kpi-left-entry:toggle['\"]", text)
+            )
+        if not has_click_binding:
             findings.append(_finding(
                 "KPK-CLICK",
-                "JS 文件未找到 click 点击事件绑定（addEventListener('click', ...)）",
-                "给入口按钮或 overlay 按钮绑定 addEventListener('click', ...) 点击动作。",
+                "JS 文件未找到点击/开关事件绑定（addEventListener('click', ...)）",
+                "给入口按钮绑定 addEventListener('click', ...)；无顶栏 full-page overlay 可监听左栏 'kpi-left-entry:toggle' 事件实现点击进出。",
                 kind if kind_valid else None,
             ))
 
@@ -796,24 +949,50 @@ def check_text(text, path=None, file_type=None):
 
 
 def check_file(path):
-    p = Path(path)
+    p = Path(path).resolve()
     text = p.read_bytes().decode("utf-8", errors="strict")
-    return check_text(text, path=str(p))
+    pr = None
+    for cur in [p.parent] + list(p.parents)[:9]:
+        if (cur / "kimi.plugin.json").is_file():
+            pr = cur
+            break
+    role = classify_file(p, text, plugin_root=pr, explicit=(p.suffix.lower() == ".js"))
+    if role == "manifest":
+        root = p.parent.parent if (p.name == "plugin.json" and p.parent.name == ".kimi-plugin") else p.parent
+        return check_manifest(text, plugin_root=root, check_dir_name=False)
+    if role == "loader":
+        return check_text(text, path=str(p)) + check_js_syntax(text, path=str(p))
+    if role == "page":
+        return check_html(text, path=str(p))
+    if role == "css":
+        return check_text(text, path=str(p), file_type="css")
+    if role == "plain-css":
+        return []
+    return check_js_syntax(text, path=str(p))
 
 
 def _function_body(text, name):
-    m = re.search(r"\bfunction\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{", text)
-    if not m:
-        return None
-    brace = text.index("{", m.start())
-    depth = 0
-    for i in range(brace, len(text)):
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return text[brace + 1:i]
+    esc = re.escape(name)
+    patterns = [
+        r"(?:async\s+)?function\s+" + esc + r"\s*\([^)]*\)\s*\{",
+        r"(?:const|let|var)\s+" + esc + r"\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>\s*\{",
+        r"(?:const|let|var)\s+" + esc + r"\s*=\s*(?:async\s+)?function(?:\s+" + esc + r")?\s*\([^)]*\)\s*\{",
+        r"(?<![\w$.])" + esc + r"\s*=\s*function\s*\([^)]*\)\s*\{",
+        r"(?<![\w$.])" + esc + r"\s*\([^)]*\)\s*\{",
+    ]
+    for pat in patterns:
+        m = re.search(pat, text)
+        if not m:
+            continue
+        brace = text.index("{", m.start())
+        depth = 0
+        for i in range(brace, len(text)):
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[brace + 1:i]
     return None
 
 
@@ -821,35 +1000,40 @@ def _check_lifecycle(text, kind, findings):
     """DOM 注入 loader 的官方启停生命周期结构检查（作用域限定到 teardown 函数体，防外部诱饵）。"""
     issues = []
     if _function_body(text, "isPluginEnabled") is None:
-        issues.append("缺少 function isPluginEnabled() 官方启用状态查询函数")
+        issues.append("缺少 isPluginEnabled() 官方启用状态查询函数")
     tb = _function_body(text, "teardown")
     if tb is None:
-        issues.append("缺少 function teardown() 完整卸载函数")
+        issues.append("缺少 teardown() 完整卸载函数")
     else:
         if ".remove(" not in tb and ".style.display" not in tb:
             issues.append("teardown() 内缺少移除 DOM（.remove()）或隐藏节点处理")
-        timer_ok = ("clearInterval" in tb)
+        def _has_timer_clear(body):
+            return ("clearInterval" in body) or ("clearTimeout" in body)
+        timer_ok = _has_timer_clear(tb)
         if not timer_ok:
             for helper_name in re.findall(r"\b([a-zA-Z_]\w*)\s*\(\s*\)", tb):
+                if helper_name in ("teardown", "setTimeout", "setInterval", "clearTimeout", "clearInterval"):
+                    continue
                 hb = _function_body(text, helper_name)
-                if hb and "clearInterval" in hb:
+                if hb and _has_timer_clear(hb):
                     timer_ok = True
                     break
         if not timer_ok:
-            issues.append("teardown()（及其清理函数）内缺少真实 clearInterval 清理轮询句柄")
+            issues.append("teardown()（及其清理函数）内缺少真实 clearInterval/clearTimeout 清理定时器句柄")
         if not re.search(r"\b(?:mounted|window\.__[A-Za-z0-9_]*Mounted)\s*=\s*false", tb):
             issues.append("teardown() 内缺少把挂载状态复位为 false（mounted = false）以支持重新挂载")
-    if "setInterval" not in text:
-        issues.append("缺少 setInterval 启用状态轮询")
+    if "setInterval" not in text and "setTimeout" not in text:
+        issues.append("缺少 setInterval/setTimeout 启用状态轮询")
     if "visibilitychange" not in text and "'focus'" not in text and '"focus"' not in text:
         issues.append("缺少 visibilitychange 或 focus 前台补查触发")
     if issues:
         findings.append(_finding(
             "KPK-LIFECYCLE",
             "DOM 注入 loader 的官方启停生命周期结构不完整: " + "; ".join(issues),
-            "参照 templates/ 下 loader 模板补齐 isPluginEnabled()、teardown()（函数体内完成移除 DOM/隐藏 overlay、清定时器并把 mounted 置回 false）以及 setInterval+visibilitychange/focus 触发；禁止只用终身一次守卫导致官方开关失效。",
+            "参照 templates/ 下 loader 模板补齐 isPluginEnabled()、teardown()（函数体内完成移除 DOM/隐藏 overlay、清定时器并把 mounted 置回 false）以及定时轮询+visibilitychange/focus 触发；禁止只用终身一次守卫导致官方开关失效。",
             kind,
         ))
+
 
 HOOK_EVENTS = {
     "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionResult",
@@ -863,7 +1047,7 @@ FORBIDDEN_MANIFEST_KEYS = ("tools", "apps", "inject", "configFile", "config_file
 
 
 def _mfindings(cid, msg, fix):
-    return {"rule_id": cid, "message": msg, "fix": fix}
+    return {"rule_id": cid, "level": "error", "message": msg, "fix": fix}
 
 
 def _is_safe_rel_dot_path(rel_path):
@@ -1011,8 +1195,11 @@ def check_manifest(text, plugin_root=None, check_dir_name=False):
 
     for k in FORBIDDEN_MANIFEST_KEYS:
         if k in data:
-            out.append(_mfindings("KPK-MANIFEST-FORBIDDEN", "manifest 含官方忽略并报诊断的字段 %s" % k,
-                                  "删除字段 %s（官方不支持 UI 注入声明，需用官方 commands/入口规范替代）。" % k))
+            item = _mfindings("KPK-MANIFEST-FORBIDDEN", "manifest 含官方不消费并报 info 级诊断的字段 %s" % k,
+                              "删除字段 %s（官方不消费该字段并报 info 提示；UI 入口请按路线 A/B 规范处理）。" % k)
+            item["level"] = "error"
+            out.append(item)
+
 
     for field in ("skills", "commands", "agents"):
         if field not in data:

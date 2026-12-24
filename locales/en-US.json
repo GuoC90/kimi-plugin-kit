@@ -1,7 +1,7 @@
 {
   "displayName": "Kimi Plugin Engineering Kit",
   "shortDescription": "Official plugin registration, settings lifecycle, five UI contracts, packaging and guard hooks",
-  "longDescription": "Unified engineering rules and quality gates for Kimi Code plugins: native manifest registration, official Settings visibility and enable/disable semantics, five official-aligned UI surface contracts with monochrome icons, DOM lifecycle tied to official enabled state, packaging layout, data isolation, versioning and local security.",
+  "longDescription": "Unified engineering rules and quality gates for Kimi Code plugins: native manifest registration and Settings enable/disable semantics, five official-aligned UI surface contracts with monochrome SVG icons (headerless full-page overlay filling the area right of the left sidebar with left-entry click toggle), DOM lifecycle tied to official enabled state, packaging layout, data isolation, versioning and local security.",
   "developerName": "guochao",
   "skillOverrides": {
     "kimi-plugin-kit": {
