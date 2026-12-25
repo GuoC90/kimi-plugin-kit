@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.3 - 2026-12-25
+
+- 重写 `README.md` 为面向 GitHub 的「英文主文 + 顶部中文简介」展示版：加入 CI 徽章、五类模板速查表、两条入口路线、官方安装方式、命令/Skill/CLI、规则边界与开发 CI 说明，去掉易过时的硬编码版本号。
+- 补齐 manifest 已声明的 MIT `LICENSE` 文件（随包分发）。
+
 ## 0.8.2 - 2026-12-25
 
 - 新增 GitHub Actions CI（`.github/workflows/ci.yml`）：`push` 到 `main`、PR 与手动触发时在 `ubuntu-22.04` 的 Python 3.9/3.12 矩阵上跑全量 `unittest`、JS 语法检查、`check.py` 契约检查与打包 zip denylist/版本一致性校验。

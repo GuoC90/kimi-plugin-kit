@@ -1,92 +1,109 @@
-# kimi-plugin-kit（Kimi 插件工程规范）
+# kimi-plugin-kit
 
-`kimi-plugin-kit` 是一个 **Kimi Code 官方原生插件**，提供插件官方注册与启停、五类官方对齐 UI 契约、DOM 入口生命周期、对称打包与秘密扫描、以及由官方开关统一启停的防呆与契约检查 Hook。
+[![CI](https://github.com/GuoC90/kimi-plugin-kit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/GuoC90/kimi-plugin-kit/actions/workflows/ci.yml)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-当前权威版本：`kimi.plugin.json` 的 `version`（`0.8.1`）。唯一设计文档见 [`docs/DESIGN.md`](docs/DESIGN.md)，视觉与官方机制速查见 [`references/visual-spec.md`](references/visual-spec.md)。
+An official-native plugin and engineering toolkit for **Kimi Code** plugin development: official plugin registration and lifecycle, five UI-aligned entry contracts, deterministic packaging, and rule-guardrail hooks controlled by the official plugin toggle.
 
-## 两条入口路线（先分清官方事实）
+> **中文简介**：`kimi-plugin-kit`（设置中显示为「Kimi 插件工程规范」）是面向 Kimi Code 插件开发与交付的官方原生插件。它规范插件在官方托管目录中的注册与启停，提供左栏、右栏、会话详情、侧栏小面板与无顶栏整页五类官方对齐 UI 模板，附带对称打包/秘密扫描/官方注册核验脚本，以及由官方插件开关统一启停的防呆检查 Hook。所有插件均通过官方通道安装，绝不手写 `installed.json`。
 
-官方 1.8.0 manifest **没有**自动把插件 loader `.js` 加载进主界面渲染进程的字段（`inject` 等字段被官方忽略并报 `info` 级诊断）。本工具包如实区分两条路线：
+The authoritative version is `kimi.plugin.json` → `version`. Full rule reference: [`skills/kimi-plugin-kit/SKILL.md`](skills/kimi-plugin-kit/SKILL.md). Design notes: [`docs/DESIGN.md`](docs/DESIGN.md). Exact UI metrics and selectors: [`references/visual-spec.md`](references/visual-spec.md).
 
-- **路线 A（纯官方能力，新建插件优先）**：`commands` + `mcpServers`/`skills`/`hooks` 等官方原生能力，页面经内置浏览器或外部浏览器打开。零 DOM 注入、无需 `/plugin-state`，官方开关 100% 管理。
-- **路线 B（官方托管 + DOM 增强）**：插件包官方装进 `managed` 管理官方能力与开关；DOM loader 依赖宿主 `<script>` 引导标签加载，并用本地只读 `/plugin-state` 联动官方 `enabled` 做 `mount`/`teardown`，同时提供官方 `commands` 兜底。引导标签可能被客户端升级或重部署抹掉，需显式维护恢复并刷新宿主页面（`Cmd+R` 由用户方便时自己按）。
+## Highlights
 
-**存量适配纪律**：默认保留用户已有产品入口与交互设计；删改入口或切换路线必须先经用户明确同意，严禁为过检查自行改产品设计。
+- **Official registration first**: every plugin ships with `kimi.plugin.json`, installs into `~/.kimi-code/plugins/managed/<id>/` through an official install path, and is visible and toggleable under **Settings → Plugins**. Plugin hooks live in manifest `hooks`, never in global `config.toml`.
+- **Five official-aligned UI templates**: `left-entry`, `right-entry`, `session-info-entry`, `side-widget`, and `full-page` (headerless overlay covering everything right of the sidebar, entered and exited by clicking the left-entry button). Loaders implement the official `enabled` toggle lifecycle against a local read-only `/plugin-state` endpoint.
+- **Deterministic packaging & checks**: symmetric denylist packaging, secret scanning, symlink rejection, `VERSION`/`CHANGELOG.md` consistency checks, and optional `entryPayload` verification against the host `desktop-dist` payload.
+- **Dual-gate guardrail hooks**: four manifest-declared hooks (`timeout: 5`, started/stopped by the official plugin switch) guard `Edit`/`Write` previews, narrow Bash redirect bypasses, and skill-activation state, with cleanup on session end.
+- **Zero-dependency runtime & tests**: Python 3.9+ standard library only; Node.js is used for `--check` syntax validation and the zero-dependency DOM lifecycle test harness.
 
-## 第 0 条硬规则：所有插件必须官方注册托管
+## Two Entry Routes (Official Facts)
 
-- 新建或迭代的插件必须有合法 `kimi.plugin.json`，经官方通道安装到 `plugins/managed/<id>` 并写入 `plugins/installed.json`（脚本绝不手写 `installed.json`），在「设置 → 插件」可见可启停。
-- 插件自带 Hook 写 manifest `hooks`（随官方开关启停），不写全局 `config.toml`。
-- 推荐用本工具包的一键官方 TUI 安装器（自动打干净临时安装源、后台 pty 驱动官方 `kimi` TUI `/plugins install`、处理 `Trust this folder` / `Trust and install` 默认光标差异、支持含空格路径不加引号传入、核验安装后 `enabled` 保留与文件一致，全程不直接写 `installed.json`）：
+Kimi Code's official `kimi.plugin.json` (verified against 1.8.0) has **no field** that auto-injects a loader `.js` into the main renderer (`inject` and similar fields are ignored). This kit therefore distinguishes two honest routes:
 
-  ```bash
-  python3 <本工具包根>/scripts/install-plugin.py --source-dir <目标插件源根绝对路径> --install
-  ```
+- **Route A — pure official capabilities (preferred for new plugins)**: `commands`, `mcpServers`, `skills`, `hooks`, `agents`, etc. Pages open in the built-in browser or an external browser. Zero DOM injection, no `/plugin-state` needed, 100% controlled by the official plugin switch.
+- **Route B — official hosting + DOM enhancement**: the package is officially installed into `managed` so official capabilities follow the switch. DOM loaders rely on a host `<script>` bootstrap tag and poll a local read-only `/plugin-state` endpoint for official `enabled`, calling `teardown()` and cleaning up DOM, timers, listeners, and observers when disabled. Every DOM loader plugin must also provide `commands` as a fallback entry. Bootstrap tags can be wiped by client upgrades or redeployment; restore them with the plugin's explicit maintenance flag and ask the user to press `Cmd+R` themselves at a convenient time.
 
-  也可手动走桌面「设置 → 插件 → 自定义（Custom）」本地目录安装，或交互式 TUI `/plugins install <路径>`（TUI 内卸载子命令是 `/plugins remove <id>`，不是 `uninstall`）。
+**Respect existing product design**: when adapting an existing plugin, keep its current entry points and interactions by default. Never remove entry points or switch routes just to pass checks without the user's explicit consent.
 
-## full-page 无顶栏与左栏点击进出
+## Five UI Templates
 
-左侧栏固定露出，`full-page` overlay 紧贴左栏右缘、占满右侧全部空间（`top/right/bottom:0`，左缘 `getSidebarRight()` 动态同步），**去掉顶部栏**（不再有标题栏、「在独立窗口打开」「返回对话」按钮）。点击左栏插件入口一次进入、再点一次退出（或按 `Esc` 退出），通过 `kpi-left-entry:toggle` 与 `kpi-fullpage:state` 双向事件同步开关与按钮 `.is-open`/`aria-pressed` 高亮；单例 iframe 隐藏切换保留页面状态。
+| Kind | Where it lives | Template | Notes |
+|---|---|---|---|
+| `left-entry` | Left sidebar primary button | [`templates/left-entry/`](templates/left-entry/) | Directly after `button.search` in `aside.side > div.col > .sidebar-actions`, `grid-column: 1 / -1`, dispatches `kpi-left-entry:toggle` |
+| `right-entry` | Right panel launcher list | [`templates/right-entry/`](templates/right-entry/) | Aligned with `PanelLauncher` `.ui-button--md` |
+| `session-info-entry` | Session info panel sections | [`templates/session-info-entry/`](templates/session-info-entry/) | Aligned with `.sit-section` / `.sit-link` |
+| `side-widget` | Persistent side widget | [`templates/side-widget/`](templates/side-widget/) | Mounted before `.side-footer` inside `.col` |
+| `full-page` | Headerless full overlay | [`templates/full-page/`](templates/full-page/) | Covers `top/right/bottom: 0` and left edge at `getSidebarRight()`, Esc to close, singleton iframe keeps page state |
 
-## 检查器与打包核验命令
+`left-entry` and `full-page` sync open state over two window events: `kpi-left-entry:toggle` and `kpi-fullpage:state` (`.is-open` and `aria-pressed` stay consistent whether toggled from the button or closed with Esc). Set the same `PLUGIN_ID` and `STATE_URL` in both loaders when combining them.
 
-```bash
-# 一键检查整个插件目录（manifest + loader + 页面 + 后端脚本按角色分类；.mjs 后端脚本只查语法不套 loader 规则）
-python3 <本工具包根>/scripts/check.py <目标插件目录>
+Starter package skeleton: [`templates/plugin-package/`](templates/plugin-package/) (manifest, locales, `commands`, and a hook-launched `host/plugin-state.mjs` status server).
 
-# 交付门禁：检查目录 + 官方注册托管核验（含 DOM loader 的 commands 兜底与可选 entryPayload 三方载荷核验）
-python3 <本工具包根>/scripts/check.py <目标插件目录> --require-registered
+## Installation
 
-# 源与官方 managed 副本一致且已登记（--source-dir 默认当前目录，建议显式传目标源根）
-python3 <本工具包根>/scripts/install-plugin.py --source-dir <目标插件源根> --check
-python3 <本工具包根>/scripts/install-plugin.py --source-dir <目标插件源根> --check-registered
-```
+Requirements: Kimi Code client, Python 3.9+ (stdlib only), and Node.js for JS syntax checks (found via `KPK_NODE_BIN` → PATH → fallback locations).
 
-### 打包与注册核验特性
-
-- **对称 denylist（非正向目录白名单）**：默认排除 `.git`、`.gitignore`、`.kpkignore`、`__pycache__`、`*.pyc`、`.DS_Store`、`*.log`、顶层 `build/`/`tests/`/`docs/`、`.env`/`.env.*`（保留 `.env.example`）和私钥文件模式；支持 `.kpkignore` 追加排除插件本地数据。**保留** `host/`、`web/`、`desktop/`、`package.json`、`LICENSE*`、`node_modules` 等合法运行文件。
-- **符号链接**：本打包器为保证源与 `managed` 哈希集合精确比对，拒绝打包符号链接（含根内软链，`KPK-PACK-SYMLINK`），请放真实文件。
-- **秘密扫描（`KPK-PACK-SECRET`）**：打包前检测 PEM 私钥头与常见云密钥 ID 明文，命中拒绝打包且不回显秘密。
-- **版本镜像**：`VERSION`/`CHANGELOG.md` 存在即校验与 manifest 版本一致，不强制其他插件多建镜像；本仓库自身保留并测试强制两者一致。
-- **`entryPayload` 三方载荷核验**：插件根可选 `kpk.config.json` 配置 `entryPayload`（`source`、`payloadFile`、`tagSrcIncludes`）后，`--require-registered` 自动核对源 loader 与 `desktop-dist` 实际载荷字节一致，且 `index.html` 引导标签 `src` 非外部 URL、解析后本地路径正好指向 `payloadFile`（`KPK-ENTRY-PAYLOAD`）。
-
-## 双闸门 Hook 与规则分级（manifest 声明，共 4 条 Hook）
-
-`kimi.plugin.json` 声明 4 条 `ui_guard.py` Hook（`timeout: 5`，随官方开关启停）：
-
-- `PostToolUse`（`^Skill$`）`record-skill`：Skill 工具成功加载后记录会话闸门 1 状态。
-- `PreToolUse`（`^(Edit|Write)$`）`pretool-edit`：
-  - 对真实宿主 `.app` 的 `desktop-dist/index.html` 防呆拦截**新增脚本 URL**（改已有标签 `?v=` 参数、加属性或删除标签不拦）；
-  - `loader`/`page` 文件先过闸门 1 再过闸门 2 完整预览契约检查；`script`（后端脚本）只查 JS 语法；`style` 级建议与精确豁免项不阻断并写审计。
-- `PreToolUse`（`^Bash$`）`pretool-bash`：窄拦重定向/`tee`/`sed -i` 绕过 Edit/Write 预览检查直写受控 loader，以及 Bash 直写塞 `<script>` 到真实启动页。
-- `SessionEnd` `cleanup-session`：会话结束清理闸门 1 状态文件（写状态时也会顺手清理 7 天以上过期状态；审计日志 5MB 有界轮转）。
-
-**闸门 1 提示与自证**：Skill 调用提示使用命名空间全名（`kimi-plugin-kit:kimi-plugin-kit`，以当前列表为准）。由于官方在用户斜杠/提及激活 Skill（`origin.kind = skill_activation`）时**不触发任何 Hook 事件**，若全文已在上下文却被闸门 1 拦，可直接自证：
+Clone or download this repository, then install through an official path (none of these write `installed.json` directly):
 
 ```bash
-python3 <本工具包根>/scripts/check.py <目标文件或manifest> --session-id "${KIMI_SESSION_ID}"
+# Option 1 (recommended for development): official TUI installer wrapped by this kit
+# Packages a clean staging source (denylist applied), drives `kimi` TUI `/plugins install` via pty,
+# handles workspace/plugin trust prompts, and verifies managed version and preserved `enabled`.
+python3 /absolute/path/to/kimi-plugin-kit/scripts/install-plugin.py \
+  --source-dir /absolute/path/to/kimi-plugin-kit \
+  --install
 ```
 
-闸门 1 不与 kit 小版本号死绑；闸门 2 每次都用当前安装目录的最新 `ui_contract.py` 实时检查写入预览。Hook 是防呆与契约护栏，**不是阻止任意子进程写盘的安全沙箱**（详见 `docs/DESIGN.md`）。
+Or use official manual routes:
 
-**规则分级与业务豁免**：
-- 核心单色线性 SVG、官方字号/字重/颜色/背景 token、生命周期与结构规则为 `error` 级（Hook 硬拦）。
-- 仅 `KPK-STYLE-LABEL`（中文 label 建议 2–6 字）与 `KPK-PAGE-STYLE`（页面桥接 CSS / 窄宽断点建议）为 `style` 级（Hook 不拦，`check.py` 默认仍报告，`--no-style` 过滤）。
-- 业务功能状态色确需局部偏离 `error` 视觉规则时，不删功能提示，在文件内写精确规则号注释：`/* @kpk-style-exempt: KPK-SVG-COLOR 业务理由 */`（不支持 `*`）。Hook 放行并记审计；`check.py` 默认仍严格报告，需要按豁免视图核对时加 `--respect-exemptions`。
+- **Desktop**: **Settings → Plugins → Custom**, point to a clean source directory. To generate one with the denylist applied (`build/install-src/` plus a versioned zip), run `python3 scripts/install-plugin.py` inside the kit root.
+- **Interactive TUI**: run `/plugins install /absolute/path/to/kimi-plugin-kit` (or a supported Git/GitHub source such as `https://github.com/GuoC90/kimi-plugin-kit`) and choose **Trust and install**. To uninstall in the TUI, use `/plugins remove <id>` (not `uninstall`).
 
-## 五类官方对齐 UI 与骨架模板
+To install your **own** plugin using this kit, pass your plugin's source root to `--source-dir`. Installing or updating is also available from the desktop **Settings → Plugins** toggle; updates preserve the existing `enabled` choice.
 
-- `templates/left-entry/loader.js`：对齐 1.8.0 真实 DOM `aside.side > div.col > .sidebar-actions`，直接把按钮本体插到 `button.search` 后并带 `grid-column: 1 / -1`；点击派发 `kpi-left-entry:toggle` 并监听 `kpi-fullpage:state` 同步 `.is-open`/`aria-pressed`。
-- `templates/{right-entry,session-info-entry,side-widget,full-page}/`：五类契约与生命周期模板统一实现 1.5s 状态查询超时、`plugin` 防串台、`teardown` 完整清理与 20 次有界挂载重试；其中 `full-page` 为无顶栏、占满左栏右侧空间的单例 iframe overlay。
-- `templates/plugin-package/`：可直接复制打包的标准骨架（含 `VERSION`/`CHANGELOG.md`、多语言、`commands`、Hook 幂等拉起的 `host/plugin-state.mjs`）。
-- `testing/lifecycle-harness.mjs`：**随官方包分发**的零依赖生命周期/位置/竞态/超时运行时测试 harness，其他插件可直接用 Node 跑自己的 loader（用法：`node testing/lifecycle-harness.mjs <loader.js路径> <left|right|sit|widget|page>`；左栏与整页联动端到端测试用 `node testing/lifecycle-harness.mjs <left-loader.js> combo <full-page-loader.js>`）。
+## Commands, Skill, and Checker CLI
 
-## 仓库结构与开发测试
+Slash commands registered by this plugin:
 
-仓库根即插件包根，目录包含：`kimi.plugin.json`、`VERSION`、`CHANGELOG.md`、`README.md`、`skills/`、`commands/`、`hooks/`、`scripts/`、`locales/`、`references/`、`templates/`、`testing/`，开发态另有 `tests/` 与 `docs/`（不进安装包）。
+- `/kimi-plugin-kit:check-ui <path>` — check a target plugin directory, manifest, or file against kit engineering and UI rules.
+- `/kimi-plugin-kit:doctor` — read-only self-check of kit version consistency, rule checks, hooks, and official installation state.
 
-在仓库根运行（Python 3.9 标准库即可；测试脚本会自动查找 `node`，或通过 `KPK_NODE_BIN` 指定）：
+The bundled skill is loaded via the `Skill` tool using its full listed name (locally `kimi-plugin-kit:kimi-plugin-kit`). When a user invokes a skill via slash/mention, the official client fires no Hook event for it; if Gate 1 blocks a write even though the skill text is already in context, self-prove with `--session-id`:
+
+```bash
+python3 <kit-root>/scripts/check.py <target-dir-or-file> --require-registered
+python3 <kit-root>/scripts/check.py <target-file> --session-id "${KIMI_SESSION_ID}"
+
+# Packaging and official installation consistency checks
+python3 <kit-root>/scripts/install-plugin.py --source-dir <plugin-src> --check
+python3 <kit-root>/scripts/install-plugin.py --source-dir <plugin-src> --check-registered
+```
+
+### Packaging and Guardrail Rules Worth Knowing
+
+- **Symmetric denylist**: excludes `.git`, `.gitignore`, `.kpkignore`, `__pycache__`, `*.pyc`, `.DS_Store`, `*.log`, top-level `build/`/`tests/`/`docs/`, `.env` / `.env.*` (except `.env.example`), and private key patterns. Keeps legitimate runtime files (`host/`, `web/`, `desktop/`, `mcp/`, `assets/`, `package.json`, `LICENSE*`, etc.). Extra project-specific exclusions go in `.kpkignore` (applied symmetrically to source and `managed` comparisons).
+- **No package symlinks / secrets**: symlinks are rejected (`KPK-PACK-SYMLINK`); PEM private key headers and common cloud key IDs are rejected without printing the secret (`KPK-PACK-SECRET`).
+- **Optional `entryPayload`**: in a plugin's `kpk.config.json`, setting `entryPayload` (`source`, `payloadFile`, `tagSrcIncludes`) makes `--require-registered` verify that source loader bytes match the host `desktop-dist` payload and the bootstrap tag in `index.html` points to that local payload.
+- **Hook boundaries**: PreToolUse blocks (exit `2` or JSON `permissionDecision: "deny"`) apply to `Edit`/`Write` previews and narrow Bash redirect patterns; non-zero exit codes other than `2` and timeouts fail open. Hooks are guardrails against accidental edits, **not** a security sandbox against arbitrary subprocess writes (`node script.mjs`, etc.).
+- **Rule levels and exemptions**: core SVG/icon, official token, lifecycle, and structure rules are `error` level. Only `KPK-STYLE-LABEL` (2–6 Chinese chars label suggestion) and `KPK-PAGE-STYLE` (bridge CSS / narrow breakpoint suggestions) are `style` level (reported by `check.py`, filtered with `--no-style`, never blocked by the hook). Business status colors can be exempted locally with `/* @kpk-style-exempt: RULE_ID specific reason */` (check view: `check.py --respect-exemptions`).
+
+## Lifecycle Test Harness
+
+`testing/lifecycle-harness.mjs` is distributed inside the official package and can be used against any plugin's loader:
+
+```bash
+node testing/lifecycle-harness.mjs <loader.js> <left|right|sit|widget|page>
+# End-to-end left-entry + full-page combo:
+node testing/lifecycle-harness.mjs <left-loader.js> combo <full-page-loader.js>
+```
+
+## Development and CI
+
+Repository root is both the git repo and the plugin package root. Development-only paths (`tests/`, `docs/`, `.github/`) are excluded from the runtime install package (`.github/` via `.kpkignore`).
+
+Run from the repository root (Python 3.9+ and Node):
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -96,10 +113,13 @@ python3 scripts/check.py .
 python3 scripts/check.py templates/plugin-package
 ```
 
-GitHub Actions（`.github/workflows/ci.yml`）在 push 到 `main`、PR 与手动触发时，于 Python 3.9/3.12 矩阵自动运行上述检查，并额外执行打包与 zip 内容/denylist 校验；`.github/` 已通过 `.kpkignore` 排除在安装包之外。
+GitHub Actions (`.github/workflows/ci.yml`) runs on pushes to `main`, pull requests, and manual dispatch across Python 3.9 / 3.12 on `ubuntu-22.04` with Node 20, executing the checks above plus package zip and denylist assertions. CI intentionally never runs real `--install` or `git push`.
 
-## 打包与在官方设置中启停
+## Documentation and License
 
-1. 只生成发布目录与 zip（不安装）：`python3 scripts/install-plugin.py` → 产出 `build/install-src/` 与 `build/kimi-plugin-kit-<version>.zip`（原子替换，成功后不残留 `.prev-*` 备份目录；若旧构建目录混入了非包文件则保留备份以免误删用户文件）。
-2. 官方安装更新：`python3 scripts/install-plugin.py --install`，或手动桌面「设置 → 插件 → 自定义」安装 `build/install-src`。
-3. 启停：在「设置 → 插件」关闭 `kimi-plugin-kit` → 官方自动停用全部 4 条 Hook 并停用 Skill/commands 等官方声明能力，不再拦截任何写入；重新开启即恢复。若刚更新了插件文件，建议按官方提示 `/reload` 或开新会话让所有目录缓存完全收敛。
+- Engineering rule reference (distributed with the plugin): [`skills/kimi-plugin-kit/SKILL.md`](skills/kimi-plugin-kit/SKILL.md)
+- UI visual specification: [`references/visual-spec.md`](references/visual-spec.md)
+- Architecture and design decisions: [`docs/DESIGN.md`](docs/DESIGN.md)
+- Release history: [`CHANGELOG.md`](CHANGELOG.md)
+
+Licensed under the [MIT License](LICENSE).

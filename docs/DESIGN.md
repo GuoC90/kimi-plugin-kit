@@ -175,7 +175,7 @@
 
 ## 10. 插件包文件清单与测试策略
 
-- **运行包内容**：由对称 denylist 决定，包含 `kimi.plugin.json`、`VERSION`、`CHANGELOG.md`、`README.md`、`skills/`、`commands/`、`locales/`、`references/`、`scripts/`、`hooks/`、`templates/`、`testing/`；不含 `build/`、`tests/`、`docs/`、`.git`、缓存与秘密。仓库 `.kpkignore` 追加排除 `.github/`，使 GitHub Actions 配置不进入安装包与 `managed`。
+- **运行包内容**：由对称 denylist 决定，包含 `kimi.plugin.json`、`VERSION`、`CHANGELOG.md`、`README.md`（0.8.3 起为 GitHub 英文主文 + 中文简介展示版，版本号只指向 `kimi.plugin.json` 不写死数字，小修预检 `off`/yes=0）、`LICENSE`（MIT）、`skills/`、`commands/`、`locales/`、`references/`、`scripts/`、`hooks/`、`templates/`、`testing/`；不含 `build/`、`tests/`、`docs/`、`.git`、缓存与秘密。仓库 `.kpkignore` 追加排除 `.github/`，使 GitHub Actions 配置不进入安装包与 `managed`。
 - **GitHub Actions CI（小修预检：`off`/yes=0，单一路径且回退成本低）**：`.github/workflows/ci.yml` 在 `push`（`main`）、`pull_request`、`workflow_dispatch` 触发，`ubuntu-22.04` + Python 3.9/3.12 矩阵 + Node 20（固定 22.04 保证 3.9 可用，规避 `ubuntu-latest` 升至 26.04 后无 3.9 构建），执行全量 `unittest`、JS `node --check`、`check.py` 目录与骨架检查、`install-plugin.py` 打包及 zip 版本/denylist 断言；不在 CI 跑真实 `--install` 或真实 `git push`。
 - **测试（`unittest` + Node，全量隔离在 `tempfile` 与 `KPK_*`/`KIMI_CODE_HOME` 环境变量内）**：
   - 打包与注册：denylist 保留 `host`/`web`/`desktop`/`package.json`/`LICENSE*`/`testing` 并排除 `.gitignore`/`tests`/`build`/顶层 `docs`/`.env.local`/`*.key`；`.kpkignore` 自定义排除对称作用于源与 managed；`KPK-PACK-SECRET` 阻断私钥文件内容；骨架模板复制到临时目录直接打包成功且含 `host/plugin-state.mjs`；无 VERSION/CHANGELOG 插件打包通过、存在但不一致失败；`--source-dir` 默认 cwd；`--check` 在未登记 `installed.json` 时失败；DOM 插件缺 `commands` 报 `KPK-REGISTERED-COMMANDS` 而纯 MCP/Hook 插件不报；`entryPayload` 正反例（一致通过、载荷字节不同、缺 tag、缺 desktop-dist 文件各报错）。
