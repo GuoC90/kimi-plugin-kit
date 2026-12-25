@@ -1,6 +1,6 @@
 {
   "name": "kimi-plugin-kit",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Kimi Code 插件工程规范与工具包：五类官方对齐 UI 契约、官方插件注册与设置启停联动、目录打包、配置数据隔离、版本发布、安全与生命周期规范，内置双闸门检查 Hook 与 check.py 校验器。",
   "keywords": [
     "kimi-code",

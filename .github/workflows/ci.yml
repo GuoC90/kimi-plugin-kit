@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Check JS syntax
+        run: |
+          for f in templates/*/loader.js testing/lifecycle-harness.mjs; do node --check "$f"; done
+          node --check templates/plugin-package/host/plugin-state.mjs
+      - name: Run contract checks
+        run: |
+          python3 scripts/check.py .
+          python3 scripts/check.py templates/plugin-package
+      - name: Verify package build and denylist
+        run: |
+          python3 scripts/install-plugin.py
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import zipfile
+
+          ver = Path("VERSION").read_text(encoding="utf-8").strip()
+          mf = json.loads(Path("kimi.plugin.json").read_text(encoding="utf-8"))
+          assert ver == mf["version"], (ver, mf["version"])
+          build_mf = json.loads((Path("build/install-src") / "kimi.plugin.json").read_text(encoding="utf-8"))
+          assert build_mf["version"] == ver
+          assert not (Path("build/install-src") / ".github").exists()
+
+          zpath = Path("build") / ("kimi-plugin-kit-%s.zip" % ver)
+          assert zpath.is_file(), zpath
+          with zipfile.ZipFile(zpath) as zf:
+              names = zf.namelist()
+              for n in names:
+                  assert not n.startswith(("tests/", "docs/", "build/", ".github/", ".git/")), n
+                  assert n != ".kpkignore", n
+          print("package zip OK: %d files, version=%s" % (len(names), ver))
+          PY

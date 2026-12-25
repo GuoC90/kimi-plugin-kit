@@ -96,6 +96,8 @@ python3 scripts/check.py .
 python3 scripts/check.py templates/plugin-package
 ```
 
+GitHub Actions（`.github/workflows/ci.yml`）在 push 到 `main`、PR 与手动触发时，于 Python 3.9/3.12 矩阵自动运行上述检查，并额外执行打包与 zip 内容/denylist 校验；`.github/` 已通过 `.kpkignore` 排除在安装包之外。
+
 ## 打包与在官方设置中启停
 
 1. 只生成发布目录与 zip（不安装）：`python3 scripts/install-plugin.py` → 产出 `build/install-src/` 与 `build/kimi-plugin-kit-<version>.zip`（原子替换，成功后不残留 `.prev-*` 备份目录；若旧构建目录混入了非包文件则保留备份以免误删用户文件）。

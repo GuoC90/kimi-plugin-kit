@@ -1,0 +1,2 @@
+# CI 配置只用于 GitHub Actions，不进官方安装包
+.github/
