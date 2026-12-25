@@ -2,7 +2,7 @@
 
 ## 0.8.2 - 2026-12-25
 
-- 新增 GitHub Actions CI（`.github/workflows/ci.yml`）：`push` 到 `main`、PR 与手动触发时在 `ubuntu-latest` 的 Python 3.9/3.12 矩阵上跑全量 `unittest`、JS 语法检查、`check.py` 契约检查与打包 zip denylist/版本一致性校验。
+- 新增 GitHub Actions CI（`.github/workflows/ci.yml`）：`push` 到 `main`、PR 与手动触发时在 `ubuntu-22.04` 的 Python 3.9/3.12 矩阵上跑全量 `unittest`、JS 语法检查、`check.py` 契约检查与打包 zip denylist/版本一致性校验。
 - 新增 `.kpkignore` 排除 `.github/`，避免 CI 配置被对称打包器复制进官方安装包与 `managed` 目录。
 
 ## 0.8.1 - 2026-12-24
